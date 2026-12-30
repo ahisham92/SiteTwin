@@ -56,7 +56,7 @@ def _noise_mix(tree, bsdf, c1, c2, scale=6.0, detail=8.0, rough=(0.6, 0.9), bump
 #: spilt sand. (low, high) brightness the photo texture is scaled between, over blotches this many
 #: metres across.
 MACRO = {"gravel": (0.62, 1.18, 18.0), "soil": (0.7, 1.15, 12.0), "asphalt": (0.75, 1.12, 22.0), "asphalt_road": (0.75, 1.12, 22.0),
-         "concrete": (0.85, 1.08, 15.0)}
+         "concrete": (0.68, 1.0, 20.0)}
 
 
 def _macro(tree, tc, colour, low: float, high: float, across: float):
