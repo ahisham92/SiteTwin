@@ -273,3 +273,4 @@ main { padding: 26px 0 56px; }
 .quick-look > summary::-webkit-details-marker { display: none; }
 .quick-look:not([open]) > summary { border-bottom: 0; }
 .film-options { gap: 14px; }
+.choices.choices-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

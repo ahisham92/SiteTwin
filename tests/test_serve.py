@@ -21,7 +21,7 @@ def test_the_worker_takes_a_job_and_delivers_the_film(tmp_path, monkeypatch):
     pid = int(c.post("/projects", data={"name": "Berth 3"}).headers["Location"].split("/")[-1])
     c.post(f"/projects/{pid}/model", data={"model": (io.BytesIO(SMALL), "b.ifc")},
            content_type="multipart/form-data")
-    c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20", "surroundings": "model", "fly_in": "no"})
+    c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "20", "surroundings": "model", "fly_in": "no"})
 
     server = make_server("127.0.0.1", 0, app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -67,7 +67,7 @@ def test_the_page_sees_the_stage_and_the_latest_frame(tmp_path, monkeypatch):
     pid = int(c.post("/projects", data={"name": "P"}).headers["Location"].split("/")[-1])
     c.post(f"/projects/{pid}/model", data={"model": (io.BytesIO(SMALL), "b.ifc")},
            content_type="multipart/form-data")
-    c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20"})
+    c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "20"})
     server = make_server("127.0.0.1", 0, app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

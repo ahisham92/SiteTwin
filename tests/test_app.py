@@ -83,10 +83,10 @@ def test_a_video_is_queued_picked_up_and_delivered(app, monkeypatch):
     monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "s3cret")
     c = client(app)
     pid = project_with_model(c)
-    assert c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "30"}).status_code == 302
+    assert c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "30"}).status_code == 302
     assert c.get(f"/api/projects/{pid}").json["stages"]["video"] == "active"
     # a second request while one is waiting is refused
-    assert c.post(f"/projects/{pid}/render", data={"quality": "preview"}).status_code == 409
+    assert c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview"}).status_code == 409
 
     w = app.test_client()
     auth = {"Authorization": "Bearer s3cret", "X-Worker-Name": "PC-01"}
@@ -129,19 +129,19 @@ def test_a_failed_render_says_why_and_can_be_tried_again(app, monkeypatch):
     monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "t")
     c = client(app)
     pid = project_with_model(c)
-    c.post(f"/projects/{pid}/render", data={"quality": "draft"})
+    c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft"})
     w = app.test_client()
     auth = {"Authorization": "Bearer t"}
     jid = w.post("/api/worker/next", headers=auth).json["job"]["id"]
     w.post(f"/api/worker/jobs/{jid}/failed", headers=auth, json={"message": "out of GPU memory"})
     assert "out of GPU memory" in c.get(f"/projects/{pid}").get_data(as_text=True)
-    assert c.post(f"/projects/{pid}/render", data={"quality": "draft"}).status_code == 302
+    assert c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft"}).status_code == 302
 
 
 def test_no_video_without_a_model(app):
     c = client(app)
     pid = int(c.post("/projects", data={"name": "X"}).headers["Location"].split("/")[-1])
-    assert c.post(f"/projects/{pid}/render", data={"quality": "draft"}).status_code == 400
+    assert c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft"}).status_code == 400
 
 
 def test_pages_answer_as_json_for_the_live_page(app):
@@ -152,7 +152,7 @@ def test_pages_answer_as_json_for_the_live_page(app):
     assert moved.status_code == 200 and moved.json["project"]["location_from"] == "typed"
     bad = c.post(f"/projects/{pid}/location", json={"latitude": "x"}, headers=h)
     assert bad.status_code == 400 and "numbers" in bad.json["error"]
-    asked = c.post(f"/projects/{pid}/render", data={"quality": "draft", "seconds": "60"}, headers=h)
+    asked = c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft", "seconds": "60"}, headers=h)
     assert asked.status_code == 200 and asked.json["job"]["status"] == "queued"
     jid = asked.json["job"]["id"]
     stopped = c.post(f"/projects/{pid}/jobs/{jid}/cancel", headers=h)
@@ -193,9 +193,44 @@ def test_film_options_are_kept_with_the_job_and_checked(app, monkeypatch):
     pid = project_with_model(c)
     page = c.get(f"/projects/{pid}").get_data(as_text=True)
     assert 'name="surroundings"' in page and "Quick look in the browser" in page
-    c.post(f"/projects/{pid}/render", data={"quality": "draft", "seconds": "150", "surroundings": "model",
+    c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft", "seconds": "150", "surroundings": "model",
                                              "fly_in": "no", "bays": "40", "hour": "99"})
     job = app.test_client().post("/api/worker/next", headers={"Authorization": "Bearer t"}).json["job"]
     assert clean_film_options(job["options"]) == {"surroundings": "model", "fly_in": False, "bays": 40.0}
     assert "modelled surroundings" in c.get(f"/api/projects/{pid}").json["job"]["options_word"]
     assert clean_film_options("not json") == {} and clean_film_options({"surroundings": "lava"}) == {}
+
+
+def test_a_free_film_goes_to_the_free_runners_in_parts(app, monkeypatch):
+    import io as _io
+    monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "t")
+    c = client(app)
+    pid = project_with_model(c)
+    c.post(f"/projects/{pid}/render", data={"quality": "draft", "seconds": "60", "crews": "0.5",
+                                             "start": "2027-03-01", "title": "  Berth   works ", "camera": "30"})
+    w = app.test_client()
+    auth = {"Authorization": "Bearer t"}
+    assert w.post("/api/worker/next", headers=auth).json["job"] is None          # not for the paid GPUs
+    assert w.get("/api/worker/waiting?engine=free", headers=auth).json["waiting"] == 1
+    got = w.post("/api/worker/next?engine=free", headers=auth).json
+    jid = got["job"]["id"]
+    from sitetwin_app.store import clean_film_options
+    assert clean_film_options(got["job"]["options"]) == {"crews": 0.5, "start": "2027-03-01",
+                                                         "title": "Berth works", "camera": 30.0}
+    assert w.get(f"/api/worker/jobs/{jid}", headers=auth).json["model_url"]
+    for first, done in ((1, 100), (901, 50)):
+        w.post(f"/api/worker/jobs/{jid}/progress", headers=auth,
+               json={"stage": "frames", "frames_total": 1800, "chunk": first, "chunk_done": done})
+    job = c.get(f"/api/projects/{pid}").json["job"]
+    assert job["frames_done"] == 150 and job["engine"] == "free"
+    for first in (1, 901):
+        w.post(f"/api/worker/jobs/{jid}/segment/{first}", headers=auth,
+               data={"segment": (_io.BytesIO(b"mp4"), "s.mp4")}, content_type="multipart/form-data")
+    assert w.get(f"/api/worker/jobs/{jid}/segments", headers=auth).json["segments"] == [1, 901]
+    assert w.get(f"/api/worker/jobs/{jid}/segment/901.mp4", headers=auth).data == b"mp4"
+    w.post(f"/api/worker/jobs/{jid}/video", headers=auth,
+           data={"video": (_io.BytesIO(b"\x00\x00\x00\x18ftypmp42"), "f.mp4")}, content_type="multipart/form-data")
+    assert not app.store.segments_folder(jid).exists()
+    est = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
+    assert est["cost"] == 0 and est["free"] and not est["too_long"]
+    assert c.get(f"/projects/{pid}/estimate.json?quality=final&seconds=150&engine=free").json["too_long"]

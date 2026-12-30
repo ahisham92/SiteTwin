@@ -18,7 +18,8 @@ from typing import Any
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from . import __version__, ifc
-from .store import Store, StoreError, clean_film_options
+from .store import (FILM_OPTION_KEYS, FREE_MAX_PARTS, FREE_RUNNERS, FREE_SECONDS_PER_FRAME, FREE_SETUP_SECONDS,
+                    Store, StoreError, clean_film_options, free_parts)
 
 #: Where a mounting site says who is asking: {"id", "name", "login"}.
 SITE_KEY = "sitetwin.site"
@@ -39,7 +40,7 @@ STAGES = [
     ("model", "Model", "The IFC model exported from Revit."),
     ("location", "Location", "Where it stands: the real surroundings are rebuilt from it."),
     ("sequence", "Sequence", "The order it goes up in, storey by storey."),
-    ("video", "Video", "The build as a film, rendered on cloud GPUs."),
+    ("video", "Video", "The build as a film, made free on GitHub's machines (or on paid cloud GPUs)."),
 ]
 
 #: Each quality as offered on the page, with a rough render time per frame on one L4 GPU
@@ -55,9 +56,18 @@ MAX_GPUS = int(os.environ.get("SITETWIN_MAX_GPUS", "10"))
 SETUP_SECONDS = 150                # building the scene, once per GPU (measured 2026-11-14)
 
 
-def estimate(quality: str, seconds: float) -> dict[str, Any]:
-    """About how long a film takes and what it costs, as the render machine will split it."""
+def estimate(quality: str, seconds: float, engine: str = "gpu") -> dict[str, Any]:
+    """About how long a film takes and what it costs, as the render machines will split it."""
     q = next((c for c in QUALITY_CHOICES if c[0] == quality), QUALITY_CHOICES[1])
+    if engine == "free":
+        frames = int(round(seconds * q[4]))
+        parts = free_parts(frames, q[0])
+        per_part = frames / parts * FREE_SECONDS_PER_FRAME.get(q[0], 115.0)
+        waves = -(-parts // FREE_RUNNERS)
+        wall = 600 + waves * (FREE_SETUP_SECONDS + per_part) + 300
+        return {"frames": frames, "gpus": min(parts, FREE_RUNNERS), "parts": parts,
+                "minutes": max(1, round(wall / 60)), "cost": 0.0, "free": True,
+                "too_long": parts > FREE_MAX_PARTS or wall > 20 * 3600}
     fps, per_frame = q[4], q[5]
     frames = int(round(seconds * fps))
     gpus = max(1, min(MAX_GPUS, int(frames // (fps * 15)) or 1))
@@ -79,6 +89,16 @@ def options_word(raw: Any) -> str:
         bits.append("all at once" if not o["bays"] else f"{o['bays']:g} m bays")
     if o.get("hour") is not None:
         bits.append(f"light at {o['hour']}:00")
+    if o.get("camera"):
+        bits.append(f"camera turns {o['camera']:g}°")
+    if o.get("crews") is not None and o["crews"] != 1:
+        bits.append("no people" if not o["crews"] else ("fewer people" if o["crews"] < 1 else "busier site"))
+    if o.get("start"):
+        bits.append(f"from {o['start']}")
+    if o.get("captions") and o["captions"] != "full":
+        bits.append("light captions" if o["captions"] == "light" else "credits only")
+    if o.get("title"):
+        bits.append(f"titled \"{o['title']}\"")
     return ", ".join(bits)
 
 
@@ -169,9 +189,12 @@ def create_app(store: Store | None = None) -> Flask:
     def machine() -> dict[str, Any]:
         seen = app.store.last_seen("worker")
         ago = time.time() - seen["at"] if seen else None
+        free = app.store.last_seen("free worker")
+        free_ago = time.time() - free["at"] if free else None
         return {"configured": bool(worker_token()), "seen_ago": ago,
                 "seen_detail": (seen or {}).get("detail"),
-                "awake": ago is not None and ago < 6 * 60}
+                "awake": ago is not None and ago < 6 * 60,
+                "free_seen_ago": free_ago, "free_awake": free_ago is not None and free_ago < 30 * 60}
 
     def job_view(pid: int, job: dict[str, Any] | None) -> dict[str, Any] | None:
         if not job:
@@ -190,7 +213,7 @@ def create_app(store: Store | None = None) -> Flask:
             out["video_url"] = url_for("video", pid=pid, jid=job["id"])
         if job.get("preview"):
             out["preview_url"] = url_for("preview", pid=pid, jid=job["id"], v=int(job.get("updated") or 0))
-        out["estimate"] = estimate(job["quality"], job["seconds"])
+        out["estimate"] = estimate(job["quality"], job["seconds"], job.get("engine") or "gpu")
         out["options_word"] = options_word(job.get("options"))
         return out
 
@@ -250,7 +273,7 @@ def create_app(store: Store | None = None) -> Flask:
         data = state(pid)
         return render_template("project.html", who=who, s=data, p=data["project"], stages=STAGES,
                                states=data["stages"], site_root=site_root(),
-                               estimates={c[0]: estimate(c[0], 150) for c in QUALITY_CHOICES},
+                               estimates={c[0]: estimate(c[0], 150, "free") for c in QUALITY_CHOICES},
                                view_state={"pid": pid, "max_gpus": MAX_GPUS})
 
     @app.get("/projects/<int:pid>/state.json")
@@ -264,7 +287,8 @@ def create_app(store: Store | None = None) -> Flask:
             seconds = float(request.args.get("seconds", 150))
         except ValueError:
             seconds = 150.0
-        return jsonify(estimate(request.args.get("quality", "draft"), max(10.0, min(600.0, seconds))))
+        return jsonify(estimate(request.args.get("quality", "draft"), max(10.0, min(600.0, seconds)),
+                                request.args.get("engine", "free")))
 
     @app.post("/projects/<int:pid>/rename")
     def rename_project(pid: int):
@@ -277,7 +301,7 @@ def create_app(store: Store | None = None) -> Flask:
         who = account()
         form = request.form
         app.store.queue_render(who["id"], pid, form.get("quality", "draft"), form.get("seconds", 150),
-                               {k: form.get(k) for k in ("surroundings", "fly_in", "bays", "hour")})
+                               {k: form.get(k) for k in FILM_OPTION_KEYS}, form.get("engine", "free"))
         wake_renderer()
         return done_or_back(pid)
 
@@ -469,10 +493,28 @@ def create_app(store: Store | None = None) -> Flask:
     @app.post("/api/worker/next")
     def worker_next():
         name = worker()
-        app.store.saw("worker", name)
-        job = app.store.claim(name)
+        engine = request.args.get("engine", "gpu")
+        app.store.saw("free worker" if engine == "free" else "worker", name)
+        job = app.store.claim(name, engine)
         if job is None:
             return jsonify(job=None)
+        return job_payload(job)
+
+    @app.get("/api/worker/waiting")
+    def worker_waiting():
+        """A cheap look, before a free runner installs Blender: is anything waiting for it?"""
+        name = worker()
+        engine = request.args.get("engine", "gpu")
+        app.store.saw("free worker" if engine == "free" else "worker", name)
+        return jsonify(waiting=app.store.waiting(engine))
+
+    @app.get("/api/worker/jobs/<int:jid>")
+    def worker_job(jid: int):
+        """A running job again, for the free runners that render its parts."""
+        worker()
+        return job_payload(running(jid))
+
+    def job_payload(job: dict[str, Any]):
         p = app.store.project(job["owner"], job["project_id"])
         project = {"id": p["id"], "name": p["name"], "latitude": p["latitude"],
                    "longitude": p["longitude"], "model_name": p["model_name"]}
@@ -545,7 +587,8 @@ def create_app(store: Store | None = None) -> Flask:
         if job.get("kind") == "survey":
             app.store.survey_progress(job["project_id"], data.get("message", ""))
         app.store.progress(jid, data.get("percent", 0), data.get("message", ""),
-                           **{k: data.get(k) for k in ("stage", "frames_done", "frames_total", "gpus", "cost")})
+                           **{k: data.get(k) for k in ("stage", "frames_done", "frames_total", "gpus", "cost",
+                                                       "chunk", "chunk_done")})
         return jsonify(ok=True)
 
     @app.post("/api/worker/jobs/<int:jid>/preview")
@@ -571,6 +614,35 @@ def create_app(store: Store | None = None) -> Flask:
         name = f"video_{jid}.mp4"
         upload.save(app.store.project_folder(job["project_id"]) / name)
         return jsonify(job=app.store.finish(jid, name, request.form.get("message", "")))
+
+    @app.post("/api/worker/jobs/<int:jid>/segment/<int:first>")
+    def worker_segment(jid: int, first: int):
+        """One free runner's part of the film (frames from ``first``), kept until it is joined."""
+        worker()
+        running(jid)
+        upload = request.files.get("segment")
+        if upload is None:
+            raise StoreError(400, "Send the segment.")
+        folder = app.store.segments_folder(jid)
+        folder.mkdir(exist_ok=True)
+        upload.save(folder / f"{first:06d}.mp4")
+        return jsonify(ok=True, have=sorted(int(f.stem) for f in folder.glob("*.mp4")))
+
+    @app.get("/api/worker/jobs/<int:jid>/segments")
+    def worker_segments(jid: int):
+        worker()
+        running(jid)
+        folder = app.store.segments_folder(jid)
+        return jsonify(segments=sorted(int(f.stem) for f in folder.glob("*.mp4")) if folder.exists() else [])
+
+    @app.get("/api/worker/jobs/<int:jid>/segment/<int:first>.mp4")
+    def worker_segment_file(jid: int, first: int):
+        worker()
+        running(jid)
+        path = app.store.segments_folder(jid) / f"{first:06d}.mp4"
+        if not path.exists():
+            abort(404)
+        return send_file(path, mimetype="video/mp4")
 
     @app.post("/api/worker/jobs/<int:jid>/failed")
     def worker_failed(jid: int):
