@@ -69,9 +69,9 @@ LATER_COLUMNS = {
 PLACE_FIELDS = {"east": (-5000.0, 5000.0), "north": (-5000.0, 5000.0), "up": (-500.0, 500.0),
                 "turn": (-360.0, 360.0), "width": (0.0, 20000.0), "scale": (0.01, 100.0)}
 #: Free renders on GitHub's standard runners (4 CPUs). Seconds a frame, measured on Sibline
-#: (2026-12-30: draft about 115 s); the film is cut into parts of at most FREE_PART_SECONDS of
+#: (2026-12-30: draft about 115 s, preview about 9 s); the film is cut into parts of at most FREE_PART_SECONDS of
 #: rendering each (GitHub stops a job at 6 hours), FREE_RUNNERS of them at a time.
-FREE_SECONDS_PER_FRAME = {"preview": 25.0, "draft": 115.0, "final": 500.0, "4k": 1900.0}
+FREE_SECONDS_PER_FRAME = {"preview": 12.0, "draft": 115.0, "final": 500.0, "4k": 1900.0}
 FREE_PART_SECONDS = 3.5 * 3600
 FREE_RUNNERS = 20
 FREE_MAX_PARTS = 240

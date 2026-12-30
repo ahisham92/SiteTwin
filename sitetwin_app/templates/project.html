@@ -265,7 +265,7 @@
     <div class="cdt-card" data-make-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-sparkle"/></svg></span><div>
         <h2 class="cdt-title" data-make-title>{{ 'Make the film again' if done else 'The construction film' }}</h2>
-        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on GitHub's machines: a preview takes about an hour and a half, a 2½ minute draft most of a day's work hours, so you can leave the page and come back.</p></div></div>
+        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on GitHub's machines: a 2½ minute preview takes about an hour and a draft about 8 hours, so you can leave the page and come back.</p></div></div>
         {{ outcome('success', 'Free', 'check') }}</div>
       <div class="cdt-card-body">
         {% if p['model_name'] and p['latitude'] is not none %}
@@ -375,7 +375,7 @@
     <details class="cdt-card quick-look" data-film-free>
       <summary class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-film"/></svg></span><div>
         <h2 class="cdt-title">Quick look in the browser</h2>
-        <p class="cdt-muted">A rough, free run-through played here in your browser, to check the order before paying for a render. Simpler than the rendered film: plain plant, the aerial photograph as ground. Click to open it.</p></div></div>
+        <p class="cdt-muted">A rough, free run-through played here in your browser, to check the order before making the film. Simpler than the rendered film: plain plant, the aerial photograph as ground. Click to open it.</p></div></div>
         {{ outcome('success', 'Free', 'check') }}</summary>
       <div class="cdt-card-body stack">
         <div class="viewer film-view" data-film data-model="{{ url_for('model_file', pid=p['id']) }}" data-steps="{{ url_for('steps', pid=p['id']) }}"
