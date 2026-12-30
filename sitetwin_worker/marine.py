@@ -572,48 +572,126 @@ def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, 
 def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: float = 12.0,
                    hold: float = 3.0, fps: int = 24) -> list[tuple[int, int, str]]:
     """Close-ups of the crew at work: every ``every`` seconds of film, ``hold`` seconds from a
-    still camera (it never moves: a camera that travels made the site seem to turn) standing off
-    the water side of where the crew is then, about 30 m away and 12 m up, looking down at them,
-    so people, their gear and the plant beside them read. Returns the cuts (first frame, last
-    frame, camera name); the wide camera has the rest."""
+    still camera (it never moves: a camera that travels made the site seem to turn) about 50 m
+    off where the crew is working through that whole hold, looking down at them, so people,
+    their gear and the plant beside them read. A close-up is only cut in when the camera really
+    sees them: from a few places round the water side, the one is taken that sees most of the
+    crew (a ray to each person's chest, the person inside the picture and above the captions)
+    with nothing tall in front (the crane's cab or boom, a pile of stone) anywhere in the view.
+    When no place sees at least two people, the film stays on the wide shot. Returns the cuts
+    (first frame, last frame, camera name); the wide camera has the rest."""
     import bpy
+    from mathutils import Vector
     sc = bpy.context.scene
     cuts: list[tuple[int, int, str]] = []
     period, length = int(every * fps), int(hold * fps)
+    out = -side                                             # the water side
+    curves = {w.name: [fc for fc in S._curves(w) if fc.data_path == "location"] for w in people}
+    # (across, along, up) from the crew: straight off the water side, and swung either way
+    spots = [(36.0, 26.0, 20.0), (40.0, 0.0, 20.0), (36.0, -26.0, 20.0),
+             (24.0, 36.0, 22.0), (24.0, -36.0, 22.0)]
     f = period
     while f + length < tl.frames - fps:
-        mid = f + length // 2
-        sc.frame_set(mid)
-        here = [w.matrix_world.translation.copy() for w in people if w.matrix_world.translation.z > -100]
+        # people who stand on the site through the whole hold (one who arrives or leaves half
+        # way would pop in or out of a still shot)
+        # read off their keys rather than setting the frame each time: setting a frame
+        # re-evaluates the whole scene, seconds each with the surroundings in
+        seen = []
+        for fr in range(f, f + length, 6):
+            seen.append({n: v for n, v in ((w.name, _at(w, fr, curves)) for w in people)
+                         if v.z > -100})
+        names = set.intersection(*(set(x) for x in seen))
+        # ... and stand still in one place through it
+        names = {n for n in names if all((x[n] - seen[0][n]).length < 0.3 for x in seen)}
+        sc.frame_set(f + length // 2)
+        here = [seen[0][n] for n in names]
         if here:
             # the biggest group: people working far from the rest are left out of the aim
             mx = sorted(v.x for v in here)[len(here) // 2]
             my = sorted(v.y for v in here)[len(here) // 2]
             here = [v for v in here if abs(v.x - mx) < 30 and abs(v.y - my) < 30]
+        best = None
         if len(here) >= 2:
             cx = sum(v.x for v in here) / len(here)
             cy = sum(v.y for v in here) / len(here)
             cz = sum(v.z for v in here) / len(here)
+            target = Vector((cx, cy, cz + 1.0))
+            dg = bpy.context.evaluated_depsgraph_get()
+            tx, ty = 18.0 / 35.0, 18.0 / 35.0 * 9 / 16    # lens 35 on a 36 mm, 16:9 frame
+            for (ac, al, up) in spots:
+                eye = Vector((cx + out * ac, cy + al, max(cz, sea) + up))
+                fwd = (target - eye).normalized()
+                right = fwd.cross(Vector((0, 0, 1))).normalized()
+                upv = right.cross(fwd)
+                d = (target - eye).length
+
+                def framed(v):
+                    # inside the picture and above the caption band and credits (bottom 25%)
+                    r = v - eye
+                    z = r.dot(fwd)
+                    if z <= 1:
+                        return False
+                    x, y = r.dot(right) / z / tx, r.dot(upv) / z / ty
+                    return abs(x) < 0.88 and -0.48 < y < 0.88
+
+                n_seen = sum(1 for v in here if framed(v + Vector((0, 0, 1.0)))
+                             and _clear(sc, dg, eye, v + Vector((0, 0, 1.3)), 1.5))
+                # anything tall standing in front of the work anywhere in the picture (a crane's
+                # cab, its boom, a stone pile): a ray across the frame that stops well short of
+                # the work, above the deck
+                blocked = 0
+                for i in (-0.8, -0.4, 0.0, 0.4, 0.8):
+                    for j in (-0.4, 0.0, 0.4, 0.8):
+                        dirn = (fwd + right * (i * tx) + upv * (j * ty)).normalized()
+                        hit, loc, *_ = sc.ray_cast(dg, eye, dirn, distance=d * 1.5)
+                        if hit and (loc - eye).length < d * 0.85 and loc.z > cz + 2.5:
+                            blocked += 1
+                score = n_seen * 10 - blocked * 8
+                if os.environ.get("SITETWIN_DEBUG_CUTS"):
+                    print(f"  cut {f}: {len(here)} steady, spot {ac:.0f}/{al:.0f}: seen {n_seen}, blocked {blocked}")
+                if n_seen >= 2 and blocked <= 1 and (best is None or score > best[0]):
+                    best = (score, eye, target)
+        if os.environ.get("SITETWIN_DEBUG_CUTS") and len(here) < 2:
+            print(f"  cut {f}: {len(names)} on site through it, {len(here)} together")
+        if best:
             cam_data = bpy.data.cameras.new(f"closeup_{f}")
             cam_data.lens = 35
             cam_data.clip_end = 20000
             cam = bpy.data.objects.new(f"closeup_{f}", cam_data)
             sc.collection.objects.link(cam)
-            out = -side                                     # the water side
-            # about 50 m off: near enough that people stand 25 px tall in 720p, far enough that the
-            # crane and the work around them stay whole in the frame
-            cam.location = (cx + out * 36.0, cy + 26.0, max(cz, sea) + 20.0)
-            target = bpy.data.objects.new(f"closeup_target_{f}", None)
-            sc.collection.objects.link(target)
-            target.location = (cx, cy, cz + 1.0)
+            cam.location = best[1]
+            aim = bpy.data.objects.new(f"closeup_target_{f}", None)
+            sc.collection.objects.link(aim)
+            aim.location = best[2]
             c = cam.constraints.new("TRACK_TO")
-            c.target = target
+            c.target = aim
             c.track_axis = "TRACK_NEGATIVE_Z"
             c.up_axis = "UP_Y"
             cuts.append((f, f + length - 1, cam.name))
         f += period
     sc.frame_set(1)
+    print(f"  close-ups: {len(cuts)} cut in")
     return cuts
+
+
+def _at(obj, frame: int, curves: dict):
+    """Where a person (an unparented object keyed on its location) stands at a frame."""
+    from mathutils import Vector
+    v = Vector(obj.location)
+    for fc in curves.get(obj.name, []):
+        v[fc.array_index] = fc.evaluate(frame)
+    if obj.parent is not None:
+        return obj.parent.matrix_world @ v
+    return v
+
+
+def _clear(sc, dg, eye, point, slack: float) -> bool:
+    """True when nothing stands between the eye and a point more than ``slack`` metres short of
+    it (the person's own body, or the deck right at the target, is fine)."""
+    d = point - eye
+    dist = d.length
+    hit, loc, *_ = sc.ray_cast(dg, eye, d.normalized(), distance=dist)
+    return not hit or (loc - eye).length > dist - slack
 
 
 def _tip(root) -> tuple[float, float]:
@@ -658,6 +736,8 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
             and (e.hi[1] - e.lo[1]) > 1.0 and (e.hi[2] - e.lo[2]) < 2.6 and e.hi[2] > 1.0
             and (e.hi[0] - e.lo[0]) * (e.hi[1] - e.lo[1]) >= 6.0]
 
+    kept: dict[int, tuple] = {}                             # person -> (spot, surface guid)
+    facing: dict[int, tuple] = {}                           # person -> (spot, heading)
     for st in tl.steps:
         chunk = max(12, (st.end - st.start) // 4)
         for f0 in range(st.start, st.end, chunk):
@@ -679,6 +759,15 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
             for k in range(len(people)):
                 if k >= st.crew:
                     break
+                # a person stays where they stand while that place is still by the work and
+                # clear of the machines: people who jump about every half second read as a flicker
+                was = kept.get(k)
+                if was is not None and abs(was[0][1] - cy) < 25.0 and any(e.guid == was[1] for e in ok) \
+                        and L.clear_spot(was[0], f0, f1, machines, gap=2.0) \
+                        and all(math.dist(was[0][:2], q[:2]) > 1.0 for q in spots):
+                    spots.append(was[0])
+                    continue
+                kept.pop(k, None)
                 for _ in range(20):
                     # never on the breakwater: only on what is built (the plant is on barges)
                     if not tops:
@@ -689,11 +778,14 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
                     p = (x, y, float(e.hi[2]))
                     if L.clear_spot(p, f0, f1, machines, gap=2.0) and all(math.dist(p[:2], q[:2]) > 1.0 for q in spots):
                         spots.append(p)
+                        kept[k] = (p, e.guid)
                         break
             for k, w in enumerate(people):
                 if k < len(spots):
+                    if facing.get(k, (None,))[0] != spots[k]:
+                        facing[k] = (spots[k], rng.uniform(-math.pi, math.pi))
                     w.location = spots[k]
-                    w.rotation_euler = (0, 0, rng.uniform(-math.pi, math.pi))
+                    w.rotation_euler = (0, 0, facing[k][1])
                     w.keyframe_insert("location", frame=f0)
                     w.keyframe_insert("rotation_euler", frame=f0)
                     w.keyframe_insert("location", frame=max(f0 + 1, f1 - 1))
