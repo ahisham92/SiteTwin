@@ -530,7 +530,7 @@ def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, 
         boat = workboat()
         if k == 3:
             boat.scale = (2.4, 2.0, 1.0)                    # the supply barge: longer, broader, slower
-        off = 70.0 + k * 55.0 + rng.uniform(-10, 10)
+        off = 20.0 + k * 32.0 + rng.uniform(-6, 6)
         x = edge + out * off
         speed = (0.9 if k == 3 else 1.6 + 0.3 * k) * (span / max(1, frames))
         heading = 1 if k % 2 == 0 else -1
