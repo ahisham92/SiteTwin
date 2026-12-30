@@ -576,8 +576,8 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
     off where the crew is working through that whole hold, looking down at them, so people,
     their gear and the plant beside them read. A close-up is only cut in when the camera really
     sees them: from a few places round the water side, the one is taken that sees most of the
-    crew (a ray to each person's chest) with nothing big in front (the crane's cab or boom, a
-    pile of stone): rays through the middle of the view must reach the work, not stop short.
+    crew (a ray to each person's chest, the person inside the picture and above the captions)
+    with nothing tall in front (the crane's cab or boom, a pile of stone) anywhere in the view.
     When no place sees at least two people, the film stays on the wide shot. Returns the cuts
     (first frame, last frame, camera name); the wide camera has the rest."""
     import bpy
@@ -612,20 +612,36 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
             cz = sum(v.z for v in here) / len(here)
             target = Vector((cx, cy, cz + 1.0))
             dg = bpy.context.evaluated_depsgraph_get()
+            tx, ty = 18.0 / 35.0, 18.0 / 35.0 * 9 / 16    # lens 35 on a 36 mm, 16:9 frame
             for (ac, al, up) in spots:
                 eye = Vector((cx + out * ac, cy + al, max(cz, sea) + up))
-                n_seen = sum(1 for v in here if _clear(sc, dg, eye, v + Vector((0, 0, 1.3)), 1.5))
                 fwd = (target - eye).normalized()
                 right = fwd.cross(Vector((0, 0, 1))).normalized()
                 upv = right.cross(fwd)
                 d = (target - eye).length
+
+                def framed(v):
+                    # inside the picture and above the caption band and credits (bottom 25%)
+                    r = v - eye
+                    z = r.dot(fwd)
+                    if z <= 1:
+                        return False
+                    x, y = r.dot(right) / z / tx, r.dot(upv) / z / ty
+                    return abs(x) < 0.88 and -0.48 < y < 0.88
+
+                n_seen = sum(1 for v in here if framed(v + Vector((0, 0, 1.0)))
+                             and _clear(sc, dg, eye, v + Vector((0, 0, 1.3)), 1.5))
+                # anything tall standing in front of the work anywhere in the picture (a crane's
+                # cab, its boom, a stone pile): a ray across the frame that stops well short of
+                # the work, above the deck
                 blocked = 0
-                for i in (-1, 0, 1):                        # nine rays through the middle third
-                    for j in (-1, 0, 1):
-                        aim = target + right * (i * d * 0.12) + upv * (j * d * 0.07)
-                        if not _clear(sc, dg, eye, aim, d * 0.35):
+                for i in (-0.8, -0.4, 0.0, 0.4, 0.8):
+                    for j in (-0.4, 0.0, 0.4, 0.8):
+                        dirn = (fwd + right * (i * tx) + upv * (j * ty)).normalized()
+                        hit, loc, *_ = sc.ray_cast(dg, eye, dirn, distance=d * 1.5)
+                        if hit and (loc - eye).length < d * 0.7 and loc.z > cz + 2.5:
                             blocked += 1
-                score = n_seen * 10 - blocked * 6
+                score = n_seen * 10 - blocked * 8
                 if n_seen >= 2 and blocked <= 1 and (best is None or score > best[0]):
                     best = (score, eye, target)
         if best:
