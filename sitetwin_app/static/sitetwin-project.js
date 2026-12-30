@@ -347,9 +347,10 @@
       var q = (render.querySelector('input[name=quality]:checked') || {}).value || 'draft';
       var eng = (render.querySelector('input[name=engine]:checked') || {}).value || 'free';
       ask(ESTIMATE_URL + '?quality=' + q + '&seconds=' + length.value + '&engine=' + eng).then(function (e) {
-        $('[data-est-min]').textContent = duration(e.minutes * 60);
+        $('[data-est-min]').textContent = duration(e.minutes * 60) + (e.free && !e.measured ? ' (a guess until your PC has made one)' : '');
         $('[data-est-gpus]').textContent = e.gpus;
-        $('[data-est-gpus-label]').textContent = e.free ? 'Free machines' : 'GPUs';
+        $('[data-est-gpus-label]').textContent = e.free ? 'Machine' : 'GPUs';
+        if (e.free) $('[data-est-gpus]').textContent = 'Your PC';
         $('[data-est-cost]').textContent = e.free ? 'Free' : '$' + e.cost.toFixed(2);
         $('[data-too-long]').classList.toggle('hidden', !e.too_long);
         $('[data-render-button]').disabled = !!e.too_long || !!(state.job && (state.job.status === 'queued' || state.job.status === 'running'));
@@ -401,12 +402,12 @@
     var title, sub = '';
     var free = j.engine === 'free';
     if (j.status === 'queued' && free) {
-      title = 'Waiting for the free machines';
+      title = m.free_awake ? 'Your PC is about to start' : 'Waiting for your PC';
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
-      if (j.waiting > 1800 && !(m.free_seen_ago != null && m.free_seen_ago < 1800)) {
-        sub += m.free_seen_ago == null ? ' The free machines have never checked in with this site: the repository\'s address or token may not match.'
-          : ' The free machines last checked in ' + duration(m.free_seen_ago) + ' ago. They look every 10 minutes, so this is late.';
-      } else sub += ' They look every 10 minutes (GitHub sometimes runs late), then work as the estimate said. You can leave this page.';
+      if (!m.free_awake) {
+        sub += m.free_seen_ago == null ? ' No PC has been set up yet: download the installer below and run it once.'
+          : ' Your PC was last on ' + duration(m.free_seen_ago) + ' ago. Turn it on and sign in, and it starts the film by itself.';
+      } else sub += ' It looks every 20 seconds.';
     } else if (j.status === 'queued') {
       title = 'Waiting for a cloud GPU';
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
@@ -423,7 +424,8 @@
     $('[data-live-sub]').textContent = sub;
     var bits = [];
     if (j.frames_total) bits.push((j.frames_done || 0).toLocaleString() + ' of ' + j.frames_total.toLocaleString() + ' frames');
-    if (j.gpus) bits.push(j.gpus + (free ? ' free machine' : ' GPU') + (j.gpus > 1 ? 's' : ''));
+    if (j.gpus && !free) bits.push(j.gpus + ' GPU' + (j.gpus > 1 ? 's' : ''));
+    if (free) bits.push('on your PC');
     if (j.elapsed) bits.push(duration(j.elapsed) + ' in');
     if (j.left) bits.push('about ' + duration(j.left) + ' left');
     else if (j.status === 'queued' && j.estimate) bits.push('about ' + duration(j.estimate.minutes * 60) + ' once started');

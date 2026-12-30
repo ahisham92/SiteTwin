@@ -35,9 +35,9 @@
       <div class="spacer"></div>
       {% if mc %}
       <span class="machine-chip" data-machine-chip
-            data-tip="{% if not mc['configured'] %}The site has no render-machine token yet{% elif mc.get('free_awake') %}The free machines (GitHub) checked in {{ (mc['free_seen_ago'] // 60)|int }} min ago; they look every 10 minutes{% elif mc['awake'] %}The render machine checked in {{ (mc['seen_ago'] // 60)|int }} min ago{% elif mc['seen_ago'] is not none %}The render machine wakes when a film is asked for{% else %}The render machine has not checked in yet{% endif %}" data-tip-pos="bottom">
+            data-tip="{% if not mc['configured'] %}The site has no render-machine token yet{% elif mc.get('free_awake') %}Your PC is running SiteTwin Renderer and makes the free films{% elif mc['awake'] %}The render machine checked in {{ (mc['seen_ago'] // 60)|int }} min ago{% elif mc['seen_ago'] is not none %}The render machine wakes when a film is asked for{% else %}The render machine has not checked in yet{% endif %}" data-tip-pos="bottom">
         <span class="cdt-dot {{ 'ok' if mc['awake'] or mc.get('free_awake') else ('error' if not mc['configured'] else '') }}"></span>
-        <span class="label">{% if not mc['configured'] %}No render machine{% elif mc.get('free_awake') %}Free renderer on{% elif mc['awake'] %}GPU ready{% elif mc['seen_ago'] is not none %}GPU asleep{% else %}GPU waiting{% endif %}</span>
+        <span class="label">{% if not mc['configured'] %}No render machine{% elif mc.get('free_awake') %}Your PC is on{% elif mc['awake'] %}GPU ready{% elif mc['seen_ago'] is not none %}GPU asleep{% else %}GPU waiting{% endif %}</span>
       </span>
       {% endif %}
       <div class="cdt-dropdown">

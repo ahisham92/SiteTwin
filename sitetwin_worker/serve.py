@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import tempfile
 import time
 import traceback
@@ -121,15 +122,38 @@ class Reporter:
             pass
 
 
-def claim(site: Site) -> dict[str, Any] | None:
-    """The next job and its project, now this worker's; None when nothing is waiting."""
-    got = site.json("POST", "/api/worker/next")
+def claim(site: Site, engine: str = "gpu") -> dict[str, Any] | None:
+    """The next job and its project, now this worker's; None when nothing is waiting.
+    ``engine='free'``: the free films, made on a PC of the person's own (see tools/windows)."""
+    got = site.json("POST", "/api/worker/next" + ("?engine=free" if engine == "free" else ""))
     return got if got.get("job") else None
 
 
-def work_once(site: Site, workdir: Path, log=print) -> bool:
+class KeepAwake:
+    """On Windows, keeps the PC from going to sleep while a film is rendered (no admin needed)."""
+
+    def __enter__(self):
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # CONTINUOUS | SYSTEM
+            except Exception:                              # noqa: BLE001 - a nicety
+                pass
+        return self
+
+    def __exit__(self, *exc):
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            except Exception:                              # noqa: BLE001
+                pass
+        return False
+
+
+def work_once(site: Site, workdir: Path, log=print, engine: str = "gpu") -> bool:
     """Take one job if there is one. True if a job was handled."""
-    got = claim(site)
+    got = claim(site, engine)
     if got is None:
         return False
     handle(site, got, workdir, log)
@@ -159,14 +183,18 @@ def handle(site: Site, got: dict[str, Any], workdir: Path, log=print) -> None:
     try:
         site.download(mount_prefix(site.base) + got["model_url"], ifc)
         survey = fetch_survey(site, got, folder / f"job_{jid}")
-        result = run(ifc, folder / f"job_{jid}", project["latitude"], project["longitude"],
-                     seconds=job["seconds"], quality=job["quality"], title=project["name"], log=log,
-                     on_stage=rep.stage, on_frame=frame, survey=survey, survey_place=got.get("survey_place"),
-                     options=job.get("options"))
+        with KeepAwake():
+            result = run(ifc, folder / f"job_{jid}", project["latitude"], project["longitude"],
+                         seconds=job["seconds"], quality=job["quality"], title=project["name"], log=log,
+                         on_stage=rep.stage, on_frame=frame, survey=survey, survey_place=got.get("survey_place"),
+                         options=job.get("options"))
         rep.stage("uploading")
         missing = result["manifest"].get("missing", {})
         note = ("Without " + ", ".join(missing) + " (could not be fetched).") if missing else ""
-        site.upload(f"/api/worker/jobs/{jid}/video", "video", Path(result["video"]), {"message": note})
+        extra = {"message": note}
+        if result.get("per_frame"):
+            extra["per_frame"] = f"{result['per_frame']:.2f}"     # how fast this machine is, for estimates
+        site.upload(f"/api/worker/jobs/{jid}/video", "video", Path(result["video"]), extra)
         log(f"Job {jid} delivered")
     except Stopped:
         log(f"Job {jid} was stopped on the site")
@@ -233,16 +261,17 @@ def handle_survey(site: Site, got: dict[str, Any], workdir: Path, log=print, odm
 
 
 def serve(base: str, token: str | None = None, workdir: Path | None = None, every: float = 20.0,
-          once: bool = False) -> None:
+          once: bool = False, engine: str = "gpu") -> None:
     token = token or os.environ.get("SITETWIN_WORKER_TOKEN", "")
     if not token:
         raise SystemExit("Set SITETWIN_WORKER_TOKEN to the token set on the site.")
-    site = Site(base, token)
+    site = Site(base, token, ("pc-" if engine == "free" else "") + socket.gethostname())
     workdir = workdir or Path(os.environ.get("SITETWIN_WORK_DIR") or Path(tempfile.gettempdir()) / "sitetwin")
-    print(f"SiteTwin worker '{site.name}' asking {site.base} for work every {every:.0f} s")
+    what = "free films" if engine == "free" else "work"
+    print(f"SiteTwin worker '{site.name}' asking {site.base} for {what} every {every:.0f} s")
     while True:
         try:
-            handled = work_once(site, workdir)
+            handled = work_once(site, workdir, engine=engine)
         except urllib.error.URLError as exc:
             print(f"Cannot reach the site: {exc}")
             handled = False
