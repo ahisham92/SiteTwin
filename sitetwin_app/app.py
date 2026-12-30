@@ -192,6 +192,10 @@ def create_app(store: Store | None = None) -> Flask:
         except ValueError:
             return {}
 
+    def keys_ready() -> bool:
+        """The site has the Sketchfab token and Google key, so a PC's free film gets the real plant, crews and city."""
+        return all(app.store.setting(f"key_{k}") for k in ("sketchfab", "google"))
+
     def machine() -> dict[str, Any]:
         seen = app.store.last_seen("worker")
         ago = time.time() - seen["at"] if seen else None
@@ -205,7 +209,8 @@ def create_app(store: Store | None = None) -> Flask:
                 "seen_detail": (seen or {}).get("detail"),
                 "awake": ago is not None and ago < 6 * 60,
                 "free_seen_ago": free_ago, "free_awake": free_ago is not None and free_ago < 3 * 60,
-                "pc_name": (last or {}).get("name"), "pcs": pcs, "pc_connected": bool(pcs)}
+                "pc_name": (last or {}).get("name"), "pcs": pcs, "pc_connected": bool(pcs),
+                "keys_ready": keys_ready()}
 
     def job_view(pid: int, job: dict[str, Any] | None) -> dict[str, Any] | None:
         if not job:
@@ -545,6 +550,9 @@ def create_app(store: Store | None = None) -> Flask:
         owner = None
         if g.device:
             engine, owner = "free", g.device["owner"]
+            if not keys_ready():
+                # A film made without the real plant models and Google's city would look plain: it waits instead.
+                return jsonify(job=None, held="keys")
         else:
             app.store.saw("free worker" if engine == "free" else "worker", name)
         job = app.store.claim(name, engine, owner)
