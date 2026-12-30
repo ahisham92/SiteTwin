@@ -466,6 +466,26 @@ def build_osm(feats: list[dict[str, Any]], ground: Surface, wet: np.ndarray, kee
             for fc in made:
                 fc[lw], fc[lr], fc[lb], fc[lt] = (*wall, 1.0), (*roofc, 1.0), base + 0.3, top
             counts["buildings"] += 1
+            if f.get("use") != "industrial" and 120 < area <= 1500 and h >= 9.0 and _hash(cx, cy, 17) < 0.45:
+                # a set-back top floor (a penthouse or roof flat): the block no longer ends in one
+                # flat box top, as few on this coast do
+                k_ = 0.55 + 0.15 * _hash(cx, cy, 19)
+                small = [(cx + (x - cx) * k_, cy + (y - cy) * k_) for x, y in ring2]
+                t2 = top + 3.2
+                up = []
+                for (x0, y0), (x1, y1) in zip(small, small[1:] + small[:1]):
+                    vs = [bf.verts.new(v) for v in ((x0, y0, top), (x1, y1, top), (x1, y1, t2 + 0.6), (x0, y0, t2 + 0.6))]
+                    try:
+                        up.append(bf.faces.new(vs))
+                    except ValueError:
+                        pass
+                try:
+                    up.append(bf.faces.new([bf.verts.new((x, y, t2)) for x, y in small]))
+                except ValueError:
+                    pass
+                for fc in up:
+                    fc[lw], fc[lr], fc[lb], fc[lt] = (*wall, 1.0), (*roofc, 1.0), top, t2
+                counts["set_back"] = counts.get("set_back", 0) + 1
             if f.get("use") != "industrial" and area <= 1500:
                 counts["roof_kit"] = counts.get("roof_kit", 0) + _roof_kit(bm_for("tank"), bm_for("solar"), ring2, cx, cy, top)
         elif kind == "road":

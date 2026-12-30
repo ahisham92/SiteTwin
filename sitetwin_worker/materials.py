@@ -502,7 +502,7 @@ def get(name: str):
     if name in _cache:
         return _cache[name]
     role = {"concrete_fresh": "concrete", "asphalt_road": "asphalt"}.get(name, name)
-    tint = {"concrete_fresh": (0.85, 0.85, 0.85), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
+    tint = {"concrete_fresh": (0.72, 0.72, 0.71), "concrete": (0.70, 0.69, 0.67), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
     if role in TEXTURES:
         try:
             m = _textured(name, TEXTURES[role], TEXTURE_SIZE.get(name, 3.0), tint)
@@ -628,6 +628,38 @@ def get(name: str):
     elif name == "greenhouse":
         # white plastic sheeting over light frames
         _noise_mix(tree, bsdf, (0.70, 0.72, 0.72), (0.82, 0.84, 0.84), scale=0.5, rough=(0.35, 0.6), bump=0.05)
+    elif name == "wake":
+        # churned water behind a boat: white foam broken by the sea showing through
+        n, ln = tree.nodes, tree.links
+        bsdf.inputs["Base Color"].default_value = (0.80, 0.84, 0.85, 1)
+        bsdf.inputs["Roughness"].default_value = 0.6
+        tc = n.new("ShaderNodeTexCoord")
+        bits = n.new("ShaderNodeTexNoise")
+        bits.inputs["Scale"].default_value = 0.6
+        bits.inputs["Detail"].default_value = 8.0
+        ln.new(tc.outputs["Object"], bits.inputs["Vector"])
+        cut = n.new("ShaderNodeMapRange")
+        cut.inputs["From Min"].default_value = 0.5
+        cut.inputs["From Max"].default_value = 0.66
+        ln.new(bits.outputs["Fac"], cut.inputs["Value"])
+        # fading out toward the far end of the wake (object x runs back from the stern)
+        sep = n.new("ShaderNodeSeparateXYZ")
+        ln.new(tc.outputs["Object"], sep.inputs["Vector"])
+        fade = n.new("ShaderNodeMapRange")
+        fade.inputs["From Min"].default_value = -32.0
+        fade.inputs["From Max"].default_value = -5.0
+        ln.new(sep.outputs["X"], fade.inputs["Value"])
+        both = n.new("ShaderNodeMath")
+        both.operation = "MULTIPLY"
+        ln.new(cut.outputs["Result"], both.inputs[0])
+        ln.new(fade.outputs["Result"], both.inputs[1])
+        out = next(nd for nd in n if nd.type == "OUTPUT_MATERIAL")
+        clear = n.new("ShaderNodeBsdfTransparent")
+        mix = n.new("ShaderNodeMixShader")
+        ln.new(both.outputs["Value"], mix.inputs["Fac"])
+        ln.new(clear.outputs["BSDF"], mix.inputs[1])
+        ln.new(bsdf.outputs["BSDF"], mix.inputs[2])
+        ln.new(mix.outputs["Shader"], out.inputs["Surface"])
     elif name == "solar":
         # solar water heater panels: dark blue-black glass in an aluminium frame
         bsdf.inputs["Base Color"].default_value = (0.02, 0.03, 0.05, 1)
