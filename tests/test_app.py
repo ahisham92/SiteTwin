@@ -184,3 +184,18 @@ def test_a_zipped_model_is_taken_and_unzipped(app):
     p = c.get(f"/api/projects/{pid}").json
     assert p["stages"]["model"] == "done"
     assert c.get(f"/projects/{pid}/model.ifc").data == SMALL
+
+
+def test_film_options_are_kept_with_the_job_and_checked(app, monkeypatch):
+    from sitetwin_app.store import clean_film_options
+    monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "t")
+    c = client(app)
+    pid = project_with_model(c)
+    page = c.get(f"/projects/{pid}").get_data(as_text=True)
+    assert 'name="surroundings"' in page and "Quick look in the browser" in page
+    c.post(f"/projects/{pid}/render", data={"quality": "draft", "seconds": "150", "surroundings": "model",
+                                             "fly_in": "no", "bays": "40", "hour": "99"})
+    job = app.test_client().post("/api/worker/next", headers={"Authorization": "Bearer t"}).json["job"]
+    assert clean_film_options(job["options"]) == {"surroundings": "model", "fly_in": False, "bays": 40.0}
+    assert "modelled surroundings" in c.get(f"/api/projects/{pid}").json["job"]["options_word"]
+    assert clean_film_options("not json") == {} and clean_film_options({"surroundings": "lava"}) == {}

@@ -18,7 +18,7 @@ from typing import Any
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from . import __version__, ifc
-from .store import Store, StoreError
+from .store import Store, StoreError, clean_film_options
 
 #: Where a mounting site says who is asking: {"id", "name", "login"}.
 SITE_KEY = "sitetwin.site"
@@ -46,13 +46,13 @@ STAGES = [
 #: (seconds) for the estimate shown before a film is made. Frame sizes match the worker's.
 QUALITY_CHOICES = [
     ("preview", "Preview", "640 × 360", "To check the sequence. Quick and cheap.", 24, 2.0),
-    ("draft", "Draft", "1280 × 720 HD", "Good enough to share in a meeting.", 30, 6.0),
+    ("draft", "Draft", "1280 × 720 HD", "Good enough to share in a meeting.", 30, 4.0),
     ("final", "Final", "1920 × 1080 Full HD", "For a presentation to the client.", 30, 20.0),
     ("4k", "4K", "3840 × 2160", "For a big screen. Slow.", 30, 70.0),
 ]
 GPU_PRICE_PER_HOUR = 0.80          # L4 on Modal, US dollars
 MAX_GPUS = int(os.environ.get("SITETWIN_MAX_GPUS", "10"))
-SETUP_SECONDS = 240                # starting a GPU and building the scene, once per GPU
+SETUP_SECONDS = 150                # building the scene, once per GPU (measured 2026-11-14)
 
 
 def estimate(quality: str, seconds: float) -> dict[str, Any]:
@@ -65,6 +65,21 @@ def estimate(quality: str, seconds: float) -> dict[str, Any]:
     wall = SETUP_SECONDS + frames * per_frame / gpus + 60
     return {"frames": frames, "gpus": gpus, "minutes": max(1, round(wall / 60)),
             "cost": round(gpu_seconds / 3600 * GPU_PRICE_PER_HOUR, 2)}
+
+
+def options_word(raw: Any) -> str:
+    """A film's chosen options in a few words, for its line in the list of films."""
+    o = clean_film_options(raw)
+    bits = []
+    if o.get("surroundings"):
+        bits.append("modelled surroundings" if o["surroundings"] == "model" else "Google 3D surroundings")
+    if o.get("fly_in") is False:
+        bits.append("no opening from space")
+    if o.get("bays") is not None:
+        bits.append("all at once" if not o["bays"] else f"{o['bays']:g} m bays")
+    if o.get("hour") is not None:
+        bits.append(f"light at {o['hour']}:00")
+    return ", ".join(bits)
 
 
 def stage_states(project: dict[str, Any], job: dict[str, Any] | None = None,
@@ -176,6 +191,7 @@ def create_app(store: Store | None = None) -> Flask:
         if job.get("preview"):
             out["preview_url"] = url_for("preview", pid=pid, jid=job["id"], v=int(job.get("updated") or 0))
         out["estimate"] = estimate(job["quality"], job["seconds"])
+        out["options_word"] = options_word(job.get("options"))
         return out
 
     def survey_view(project: dict[str, Any]) -> dict[str, Any] | None:
@@ -234,7 +250,7 @@ def create_app(store: Store | None = None) -> Flask:
         data = state(pid)
         return render_template("project.html", who=who, s=data, p=data["project"], stages=STAGES,
                                states=data["stages"], site_root=site_root(),
-                               estimates={c[0]: estimate(c[0], 90) for c in QUALITY_CHOICES},
+                               estimates={c[0]: estimate(c[0], 150) for c in QUALITY_CHOICES},
                                view_state={"pid": pid, "max_gpus": MAX_GPUS})
 
     @app.get("/projects/<int:pid>/state.json")
@@ -245,9 +261,9 @@ def create_app(store: Store | None = None) -> Flask:
     def project_estimate(pid: int):
         account()
         try:
-            seconds = float(request.args.get("seconds", 90))
+            seconds = float(request.args.get("seconds", 150))
         except ValueError:
-            seconds = 90.0
+            seconds = 150.0
         return jsonify(estimate(request.args.get("quality", "draft"), max(10.0, min(600.0, seconds))))
 
     @app.post("/projects/<int:pid>/rename")
@@ -259,8 +275,9 @@ def create_app(store: Store | None = None) -> Flask:
     @app.post("/projects/<int:pid>/render")
     def render_video(pid: int):
         who = account()
-        app.store.queue_render(who["id"], pid, request.form.get("quality", "draft"),
-                               request.form.get("seconds", 90))
+        form = request.form
+        app.store.queue_render(who["id"], pid, form.get("quality", "draft"), form.get("seconds", 150),
+                               {k: form.get(k) for k in ("surroundings", "fly_in", "bays", "hour")})
         wake_renderer()
         return done_or_back(pid)
 

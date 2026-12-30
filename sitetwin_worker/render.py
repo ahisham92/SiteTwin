@@ -123,11 +123,12 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         when: dt.datetime | None = None, frames: list[int] | None = None, log=print,
         chunk: tuple[int, int] | None = None, prepare_only: bool = False,
         on_stage=None, on_frame=None, fly_in: bool = True, survey: Path | None = None,
-        survey_place: dict[str, Any] | None = None) -> dict[str, Any]:
+        survey_place: dict[str, Any] | None = None, options: dict[str, Any] | None = None) -> dict[str, Any]:
     """Render the film. ``chunk=(first, last)`` renders only those frames and encodes them as
     one segment (for splitting a film across several GPUs); ``prepare_only`` fetches the
     surroundings and plans the timeline, and stops there. ``survey`` is a drone survey's folder
-    (made by survey.normalise) to stand in the surroundings, placed by ``survey_place``."""
+    (made by survey.normalise) to stand in the surroundings, placed by ``survey_place``.
+    ``options`` are the film options chosen on the page (see :func:`film_options`)."""
     from . import environment, model, sequence
     from sitetwin_app import ifc as ifc_text
 
@@ -140,6 +141,9 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         raise SystemExit("The model does not say where it is: pass --lat and --lon.")
     title = title or summary.project or ifc.stem
     q = dict(QUALITY[quality])
+    options = film_options(options)
+    if "fly_in" in options:
+        fly_in = options["fly_in"]
 
     stage = on_stage or (lambda name: None)
     stage("starting")
@@ -160,7 +164,11 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
     # SITETWIN_SURROUNDINGS=model: the place rebuilt from map data in the model's own style (see
     # surroundings.py), wider, instead of Google's photo-real mesh; the default for marine works
     # (Ahmed, 2026-11-16: the surroundings in the same 3D style as the structure)
-    modelled = os.environ.get("SITETWIN_SURROUNDINGS", "model") == "model" and marine
+    # The page can choose either for any site ('model' or 'google'); left to itself, marine works
+    # are modelled and building sites keep Google's mesh, as before.
+    chosen = options.get("surroundings")
+    modelled = (chosen == "model") if chosen else \
+        (os.environ.get("SITETWIN_SURROUNDINGS", "model") == "model" and marine)
     if modelled:
         radius = max(radius, float(os.environ.get("SITETWIN_SURROUNDINGS_RADIUS", 2500)))
     log(f"Fetching the surroundings of {lat:.5f}, {lon:.5f} (radius {radius:.0f} m)…")
@@ -195,7 +203,7 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         # the planner's own stages, carried by the model (tools/stage_ifc.py)
         # at sea all plant works from the land at the root and then from the new deck, so the
         # structure is built end-on, bay by bay (about 25 m) from its root
-        bays = float(os.environ.get("SITETWIN_BAYS", "25")) if marine else 0.0
+        bays = float(options.get("bays", os.environ.get("SITETWIN_BAYS", "25"))) if marine else 0.0
         tl = sequence.plan_staged(elements, seconds=seconds, fps=q["fps"], stages=site.get("stages"), bays=bays)
     else:
         tl = sequence.plan(elements, seconds=seconds, fps=q["fps"], fly_in=fly_in)
@@ -209,7 +217,8 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
     if frames_dir.exists() and frames is None:
         shutil.rmtree(frames_dir)
     frames_dir.mkdir(exist_ok=True)
-    opts = scene.Options(width=q["width"], height=q["height"], samples=q["samples"], fps=q["fps"], when=when)
+    opts = scene.Options(width=q["width"], height=q["height"], samples=q["samples"], fps=q["fps"], when=when,
+                         hour=options.get("hour"))
     if marine:
         from . import marine as marine_scene
         info = marine_scene.build(elements, tl, out / "environment", manifest, opts, frames_dir)
@@ -251,6 +260,12 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         result["video"] = str(video)
         log(f"Written {video}")
     return result
+
+
+def film_options(raw: Any) -> dict[str, Any]:
+    """The film options chosen on the page, checked (the site's own rules, sitetwin_app.store)."""
+    from sitetwin_app.store import clean_film_options
+    return clean_film_options(raw)
 
 
 def encode(frames_dir: Path, fps: int, video: Path, start: int = 1) -> None:

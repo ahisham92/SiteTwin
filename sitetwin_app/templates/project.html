@@ -228,31 +228,6 @@
 {# ---- 4. Video -------------------------------------------------------- #}
 <section class="pane" id="pane-video" data-pane="video">
   <div class="stack">
-    {% if m and m['sequence'] and p['latitude'] is not none %}
-    <div class="cdt-card" data-film-free>
-      <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-film"/></svg></span><div>
-        <h2 class="cdt-title">The construction film</h2>
-        <p class="cdt-muted">Played here in your browser, free: the model in its real place, with the ground, the aerial photograph, {{ 'the sea, ' if m.get('setting') == 'marine' }}the sky and the plant at work, built in the order of the sequence. Record it to save it as a video.</p></div></div>
-        {{ outcome('success', 'Free', 'check') }}</div>
-      <div class="cdt-card-body stack">
-        <div class="viewer film-view" data-film data-model="{{ url_for('model_file', pid=p['id']) }}" data-steps="{{ url_for('steps', pid=p['id']) }}"
-             data-web-ifc="https://cdn.jsdelivr.net/npm/web-ifc@0.0.66/" data-lat="{{ p['latitude'] }}" data-lon="{{ p['longitude'] }}"
-             data-title="{{ p['name'] }}" data-file="{{ p['name'] }}">
-          <div class="viewer-msg" data-film-msg><span>The film opens when you come to this tab.</span></div>
-          <div class="film-hud hidden" data-film-hud></div>
-        </div>
-        <div class="player film-player">
-          <button class="cdt-btn primary sm" data-film-play disabled>▶ Play</button>
-          <input class="cdt-slider" type="range" min="0" max="1000" value="0" data-film-scrub disabled aria-label="Where in the film">
-          <select class="cdt-select sm" data-film-length disabled aria-label="Length">
-            <option value="120">2 min</option><option value="150" selected>2½ min</option><option value="180">3 min</option></select>
-          <button class="cdt-btn soft-danger sm" data-film-record disabled>● Record video</button>
-        </div>
-        <p class="cdt-small cdt-muted film-note"><svg class="cdt-ico"><use href="#i-info"/></svg><span data-film-note>Recording plays the whole film once and saves it to your downloads (MP4 in Chrome, Edge and Safari).</span></p>
-      </div>
-    </div>
-    {% endif %}
-
     <div class="cdt-card live-card {{ '' if job and job['status'] in ('queued','running') else 'hidden' }}" data-live-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile warn"><span class="cdt-busy"><i></i><i></i><i></i></span></span><div>
         <h2 class="cdt-title" data-live-title>Making the film</h2>
@@ -289,9 +264,9 @@
 
     <div class="cdt-card" data-make-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-sparkle"/></svg></span><div>
-        <h2 class="cdt-title" data-make-title>{{ 'Make it again' if done else 'Make it real (GPU render)' }}</h2>
-        <p class="cdt-muted">A later step: rendered in the cloud on GPUs, which costs GPU time. Leave the page open to watch it come together, or come back later.</p></div></div>
-        <span class="cdt-badge">Paid</span></div>
+        <h2 class="cdt-title" data-make-title>{{ 'Make the film again' if done else 'The construction film' }}</h2>
+        <p class="cdt-muted">The whole build, rendered in the cloud with the real plant and crews, in the order of the {{ 'stages' if staged else 'sequence' }}. It costs GPU time: the estimate below says about how much. Leave the page open to watch it come together, or come back later.</p></div></div>
+        <span class="cdt-badge">GPU render</span></div>
       <div class="cdt-card-body">
         {% if p['model_name'] and p['latitude'] is not none %}
         <form method="post" action="{{ url_for('render_video', pid=p['id']) }}" class="stack" data-render>
@@ -303,14 +278,49 @@
             {% endfor %}
           </fieldset>
           <label class="cdt-field"><span class="cdt-field-label">Length</span>
-            <span class="length"><input class="cdt-slider" type="range" name="seconds" min="15" max="300" step="15" value="90" data-length><output class="cdt-badge" data-length-word>1 min 30 s</output></span></label>
+            <span class="length"><input class="cdt-slider" type="range" name="seconds" min="15" max="300" step="15" value="150" data-length><output class="cdt-badge" data-length-word>2 min 30 s</output></span></label>
+          {% set marine = m and m.get('setting') == 'marine' %}
+          <div class="grid grid-2 film-options">
+            <label class="cdt-field"><span class="cdt-field-label">Surroundings</span>
+              <select class="cdt-select" name="surroundings">
+                <option value="model" {{ 'selected' if marine }}>Modelled from map data, in the model's style</option>
+                <option value="google" {{ '' if marine else 'selected' }}>Google's photographed 3D city</option>
+              </select>
+              <span class="cdt-field-hint">Modelled: buildings, roads, trees and ground rebuilt from the map, 2.5 km round, clean and even. Google: the real place as photographed, softer up close.</span></label>
+            {% if not staged %}
+            <label class="cdt-field"><span class="cdt-field-label">Opening</span>
+              <select class="cdt-select" name="fly_in">
+                <option value="yes" selected>From space down to the site</option>
+                <option value="no">Straight at the site</option>
+              </select>
+              <span class="cdt-field-hint">The flight from space takes the first few seconds.</span></label>
+            {% endif %}
+            {% if marine %}
+            <label class="cdt-field"><span class="cdt-field-label">Build order</span>
+              <select class="cdt-select" name="bays">
+                <option value="25" selected>Bay by bay from the root, 25 m bays</option>
+                <option value="15">Bay by bay from the root, 15 m bays</option>
+                <option value="40">Bay by bay from the root, 40 m bays</option>
+                <option value="0">Each stage along the whole structure</option>
+              </select>
+              <span class="cdt-field-hint">Bay by bay keeps the crane on the land, then on finished deck.</span></label>
+            <label class="cdt-field"><span class="cdt-field-label">Light</span>
+              <select class="cdt-select" name="hour">
+                <option value="9">Morning, 9:00</option>
+                <option value="11" selected>Late morning, 11:00</option>
+                <option value="14">Afternoon, 14:00</option>
+                <option value="16">Late afternoon, 16:00</option>
+              </select>
+              <span class="cdt-field-hint">One steady sun through the whole film.</span></label>
+            {% endif %}
+          </div>
           <div class="estimate" data-estimate>
             <div><p class="cdt-stat-label">Time to make</p><p class="est-num" data-est-min>{{ estimates['draft']['minutes'] }} min</p></div>
             <div><p class="cdt-stat-label">GPUs</p><p class="est-num" data-est-gpus>{{ estimates['draft']['gpus'] }}</p></div>
             <div><p class="cdt-stat-label">Cost, about</p><p class="est-num" data-est-cost>${{ '%.2f'|format(estimates['draft']['cost']) }}</p></div>
             <div><p class="cdt-stat-label">Frames</p><p class="est-num" data-est-frames>{{ estimates['draft']['frames'] }} frames</p></div>
           </div>
-          <div class="row"><button class="cdt-btn primary" data-render-button {{ 'disabled' if job and job['status'] in ('queued','running') }}><svg class="cdt-ico"><use href="#i-sparkle"/></svg>{{ 'Make it again' if done else 'Make the film' }}</button>
+          <div class="row"><button class="cdt-btn primary" data-render-button {{ 'disabled' if job and job['status'] in ('queued','running') }}><svg class="cdt-ico"><use href="#i-sparkle"/></svg>{{ 'Make it again' if done else 'Render the film' }}</button>
             <span class="cdt-small cdt-muted" data-machine-word></span></div>
         </form>
         {% else %}
@@ -326,6 +336,31 @@
         <tbody data-history></tbody>
       </table></div></div>
     </div>
+    {% if m and m['sequence'] and p['latitude'] is not none %}
+    <details class="cdt-card quick-look" data-film-free>
+      <summary class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-film"/></svg></span><div>
+        <h2 class="cdt-title">Quick look in the browser</h2>
+        <p class="cdt-muted">A rough, free run-through played here in your browser, to check the order before paying for a render. Simpler than the rendered film: plain plant, the aerial photograph as ground. Click to open it.</p></div></div>
+        {{ outcome('success', 'Free', 'check') }}</summary>
+      <div class="cdt-card-body stack">
+        <div class="viewer film-view" data-film data-model="{{ url_for('model_file', pid=p['id']) }}" data-steps="{{ url_for('steps', pid=p['id']) }}"
+             data-web-ifc="https://cdn.jsdelivr.net/npm/web-ifc@0.0.66/" data-lat="{{ p['latitude'] }}" data-lon="{{ p['longitude'] }}"
+             data-title="{{ p['name'] }}" data-file="{{ p['name'] }}">
+          <div class="viewer-msg" data-film-msg><span>The film opens when you come to this tab.</span></div>
+          <div class="film-hud hidden" data-film-hud></div>
+        </div>
+        <div class="player film-player">
+          <button class="cdt-btn primary sm" data-film-play disabled>▶ Play</button>
+          <input class="cdt-slider" type="range" min="0" max="1000" value="0" data-film-scrub disabled aria-label="Where in the film">
+          <select class="cdt-select sm" data-film-length disabled aria-label="Length">
+            <option value="120">2 min</option><option value="150" selected>2½ min</option><option value="180">3 min</option></select>
+          <button class="cdt-btn soft-danger sm" data-film-record disabled>● Record video</button>
+        </div>
+        <p class="cdt-small cdt-muted film-note"><svg class="cdt-ico"><use href="#i-info"/></svg><span data-film-note>Recording plays the whole film once and saves it to your downloads (MP4 in Chrome, Edge and Safari).</span></p>
+      </div>
+    </details>
+    {% endif %}
+
   </div>
 </section>
 

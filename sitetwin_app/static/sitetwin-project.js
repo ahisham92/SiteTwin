@@ -324,6 +324,12 @@
   function openFilm() {
     var el = $('[data-film]');
     if (!el || film) return;
+    // the quick look sits folded under the rendered film: it opens when it is unfolded
+    var fold = el.closest('details');
+    if (fold && !fold.open) {
+      if (!fold.dataset.wired) { fold.dataset.wired = '1'; fold.addEventListener('toggle', function () { if (fold.open) openFilm(); }); }
+      return;
+    }
     film = 'opening';
     import(FILM_JS).then(function (mod) {
       film = mod.open(el, { play: $('[data-film-play]'), record: $('[data-film-record]'), length: $('[data-film-length]'),
@@ -429,7 +435,7 @@
       v.src = d.video_url;
       $('[data-download]').href = d.video_url;
     }
-    $('[data-film-meta]').textContent = d.quality.charAt(0).toUpperCase() + d.quality.slice(1) + ', ' + filmLength(d.seconds) + (d.message ? ' · ' + d.message : '');
+    $('[data-film-meta]').textContent = d.quality.charAt(0).toUpperCase() + d.quality.slice(1) + ', ' + filmLength(d.seconds) + (d.options_word ? ', ' + d.options_word : '') + (d.message ? ' · ' + d.message : '');
   }
 
   function historyTable(list) {
@@ -440,7 +446,7 @@
       var result = j.status === 'done' ? outcome('success', 'Made in ' + duration(j.elapsed)) + ' <span class="cdt-small cdt-muted">' + esc(j.message || '') + '</span>'
         : j.status === 'failed' ? outcome(stopped ? '' : 'danger', stopped ? 'Stopped' : 'Failed') + ' <span class="cdt-small cdt-muted">' + esc(j.message || '') + '</span>'
         : outcome('warning', j.status === 'queued' ? 'Waiting' : 'Rendering ' + Math.round(j.percent) + '%');
-      return '<tr><td class="nowrap">' + when(j.created) + '</td><td>' + esc(j.quality.charAt(0).toUpperCase() + j.quality.slice(1)) + '</td><td class="num">' + filmLength(j.seconds) + '</td><td>' + result + '</td><td class="num">'
+      return '<tr><td class="nowrap">' + when(j.created) + '</td><td>' + esc(j.quality.charAt(0).toUpperCase() + j.quality.slice(1)) + (j.options_word ? '<br><span class="cdt-small cdt-muted">' + esc(j.options_word) + '</span>' : '') + '</td><td class="num">' + filmLength(j.seconds) + '</td><td>' + result + '</td><td class="num">'
         + (j.video_url ? '<a class="cdt-btn sm" href="' + j.video_url + '" download>' + CDT.icon('download') + 'MP4</a>' : '') + '</td></tr>';
     }).join('');
   }

@@ -79,7 +79,7 @@ def render_chunk(job_dir: str, args: dict, first: int, last: int, jid: int = 0) 
     res = run(folder / "model.ifc", folder, args["lat"], args["lon"], seconds=args["seconds"],
               quality=args["quality"], title=args["title"], chunk=(first, last), on_frame=frame,
               fly_in=args.get("fly_in", True), survey=Path(args["survey"]) if args.get("survey") else None,
-              survey_place=args.get("survey_place"))
+              survey_place=args.get("survey_place"), options=args.get("options"))
     work.commit()
     return {"segment": res["segment"], "seconds": time.time() - t, "first": first}
 
@@ -106,10 +106,11 @@ def handle_job(got: dict) -> None:
         survey = fetch_survey(site, got, folder)
         args = {"lat": project["latitude"], "lon": project["longitude"], "seconds": job["seconds"],
                 "quality": job["quality"], "title": project["name"],
-                "survey": str(survey) if survey else None, "survey_place": got.get("survey_place") or {}}
+                "survey": str(survey) if survey else None, "survey_place": got.get("survey_place") or {},
+                "options": job.get("options")}
         prep = run(folder / "model.ifc", folder, args["lat"], args["lon"], seconds=args["seconds"],
                    quality=args["quality"], title=args["title"], prepare_only=True, on_stage=rep.stage,
-                   survey=survey, survey_place=args["survey_place"])
+                   survey=survey, survey_place=args["survey_place"], options=args["options"])
         work.commit()
         runs = chunks(prep["frames"], prep["fps"], MAX_GPUS)
         total = prep["frames"]
