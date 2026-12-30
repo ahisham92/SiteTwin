@@ -330,9 +330,11 @@ def _joints(tree, bsdf, bay: float = 6.0) -> None:
     br.inputs["Mortar Size"].default_value = 0.035
     br.inputs["Mortar Smooth"].default_value = 0.4
     br.inputs["Bias"].default_value = 0.0
-    br.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1)
-    br.inputs["Color2"].default_value = (0.9, 0.9, 0.88, 1)
-    br.inputs["Mortar"].default_value = (0.55, 0.54, 0.52, 1)
+    # a working deck in the sun is a mid grey with dust and wear, never the near-white of a fresh
+    # sample: its top faces are taken down here (the bays a little apart, the joints darker still)
+    br.inputs["Color1"].default_value = (0.74, 0.73, 0.71, 1)
+    br.inputs["Color2"].default_value = (0.66, 0.65, 0.62, 1)
+    br.inputs["Mortar"].default_value = (0.42, 0.41, 0.39, 1)
     ln.new(geo.outputs["Position"], br.inputs["Vector"])
     sep = n.new("ShaderNodeSeparateXYZ")
     ln.new(geo.outputs["Normal"], sep.inputs["Vector"])
@@ -502,7 +504,7 @@ def get(name: str):
     if name in _cache:
         return _cache[name]
     role = {"concrete_fresh": "concrete", "asphalt_road": "asphalt"}.get(name, name)
-    tint = {"concrete_fresh": (0.72, 0.72, 0.71), "concrete": (0.70, 0.69, 0.67), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
+    tint = {"concrete_fresh": (0.6, 0.6, 0.59), "concrete": (0.58, 0.57, 0.55), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
     if role in TEXTURES:
         try:
             m = _textured(name, TEXTURES[role], TEXTURE_SIZE.get(name, 3.0), tint)

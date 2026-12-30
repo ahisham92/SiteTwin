@@ -37,6 +37,8 @@ class Options:
     hour: int | None = None               # marine works: the hour of the one steady light (solar time)
     camera_turn: float = 0.0              # degrees the camera travels round the site (0: held still,
                                           # as a real time-lapse camera is, so nothing seems to turn)
+    closeups: bool = True                 # now and then a few seconds from a still camera close to
+                                          # the crew at work (marine works), so people and plant read
 
 
 # ---- small helpers ----------------------------------------------------------------------

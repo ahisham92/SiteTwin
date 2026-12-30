@@ -236,7 +236,8 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         shutil.rmtree(frames_dir)
     frames_dir.mkdir(exist_ok=True)
     opts = scene.Options(width=q["width"], height=q["height"], samples=q["samples"], fps=q["fps"], when=when,
-                         hour=options.get("hour"), camera_turn=float(options.get("camera", 0.0)))
+                         hour=options.get("hour"), camera_turn=float(options.get("camera", 0.0)),
+                         closeups=bool(options.get("closeups", os.environ.get("SITETWIN_CLOSEUPS", "1") != "0")))
     if marine:
         from . import marine as marine_scene
         info = marine_scene.build(elements, tl, out / "environment", manifest, opts, frames_dir)
@@ -252,8 +253,14 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         todo = frames or list(range(1, tl.frames + 1))
     t_render = time.time()
     stage("frames")
+    cuts = info.get("cuts") or []
+    wide_cam = sc.camera
     for i, f in enumerate(todo):
         sc.frame_set(f)
+        # the camera for this frame (set here too: a single still rendered does not always
+        # follow the markers)
+        close = next((name for a, b, name in cuts if a <= f <= b), None)
+        sc.camera = bpy.data.objects[close] if close else wide_cam
         path = frames_dir / f"frame_{f:05d}.png"
         sc.render.filepath = str(path)
         bpy.ops.render.render(write_still=True)
