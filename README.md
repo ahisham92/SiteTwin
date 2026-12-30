@@ -63,6 +63,19 @@ copy the new values into `cdt.css`.
   with Blender Cycles as the scriptable headless alternative. Real sun position from the
   site's coordinates and the programme dates.
 
+## Free films on your own PC
+
+Films asked for with **My PC (free)** on the Film tab are made by a Windows PC of your own
+(the paid cloud GPUs take only the others). On the Film tab, **Download the installer** gives
+`SiteTwin Renderer.zip` with the site's address written in (`sitetwin_app/pc/`). Unzip it and
+double-click **Install SiteTwin Renderer**: no admin rights are needed. It puts uv, Python 3.13,
+bpy, IfcOpenShell and ffmpeg in `%LOCALAPPDATA%\SiteTwinRenderer`, asks once for the worker token
+(and optionally the Sketchfab token and Google key; they are kept encrypted for that Windows
+user), and adds a shortcut to the Startup folder. When you sign in, it fetches the newest SiteTwin
+and runs `python -m sitetwin_worker serve --site <site> --engine free`, asking every 20 s. While
+a film renders it keeps the PC awake. After each film it reports the PC's speed a frame, so the
+estimate on the page becomes the PC's own.
+
 ## The render worker
 
 Nothing is done site by site. Press **Make the video** on a project and a render

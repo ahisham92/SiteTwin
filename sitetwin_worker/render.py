@@ -39,7 +39,9 @@ QUALITY = {
 def _font(size: int, bold: bool = False):
     for name in (("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"),
                  "/usr/share/fonts/truetype/dejavu/" + ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"),
-                 "Arial Bold.ttf" if bold else "Arial.ttf"):
+                 "Arial Bold.ttf" if bold else "Arial.ttf",
+                 ("segoeuib.ttf" if bold else "segoeui.ttf"),        # Windows (a PC rendering free films)
+                 ("arialbd.ttf" if bold else "arial.ttf")):
         try:
             return ImageFont.truetype(name, size)
         except OSError:
@@ -264,7 +266,7 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
             log(f"  frame {f} ({i + 1}/{len(todo)}), {per:.1f} s a frame, ~{per * (len(todo) - i - 1) / 60:.0f} min to go")
 
     result: dict[str, Any] = {"frames": len(todo), "seconds": time.time() - t0, "scene": info,
-                              "manifest": manifest}
+                              "manifest": manifest, "per_frame": (time.time() - t_render) / max(1, len(todo))}
     stage("joining")
     if chunk is not None:
         segment = out / f"segment_{todo[0]:05d}.mp4"
@@ -329,10 +331,12 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--site", required=True, help="SiteTwin's address, e.g. https://example.com/sitetwin")
     v.add_argument("--every", type=float, default=20, help="seconds between asking for work")
     v.add_argument("--once", action="store_true", help="ask once and stop")
+    v.add_argument("--engine", choices=("free", "gpu"), default="gpu",
+                   help="free: the films asked for as free, on a PC of your own; gpu: the paid cloud films")
     a = p.parse_args(argv)
     if a.cmd == "serve":
         from .serve import serve
-        serve(a.site, every=a.every, once=a.once)
+        serve(a.site, every=a.every, once=a.once, engine=a.engine)
         return 0
     if a.cmd == "survey":
         from .survey import normalise

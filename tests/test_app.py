@@ -201,7 +201,7 @@ def test_film_options_are_kept_with_the_job_and_checked(app, monkeypatch):
     assert clean_film_options("not json") == {} and clean_film_options({"surroundings": "lava"}) == {}
 
 
-def test_a_free_film_goes_to_the_free_runners_in_parts(app, monkeypatch):
+def test_a_free_film_goes_to_the_persons_own_pc(app, monkeypatch):
     import io as _io
     monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "t")
     c = client(app)
@@ -211,26 +211,32 @@ def test_a_free_film_goes_to_the_free_runners_in_parts(app, monkeypatch):
     w = app.test_client()
     auth = {"Authorization": "Bearer t"}
     assert w.post("/api/worker/next", headers=auth).json["job"] is None          # not for the paid GPUs
-    assert w.get("/api/worker/waiting?engine=free", headers=auth).json["waiting"] == 1
-    got = w.post("/api/worker/next?engine=free", headers=auth).json
+    pc = {**auth, "X-Worker-Name": "pc-AHMED"}
+    assert w.get("/api/worker/waiting?engine=free", headers=pc).json["waiting"] == 1
+    got = w.post("/api/worker/next?engine=free", headers=pc).json
     jid = got["job"]["id"]
     from sitetwin_app.store import clean_film_options
     assert clean_film_options(got["job"]["options"]) == {"crews": 0.5, "start": "2027-03-01",
                                                          "title": "Berth works", "camera": 30.0}
-    assert w.get(f"/api/worker/jobs/{jid}", headers=auth).json["model_url"]
-    for first, done in ((1, 100), (901, 50)):
-        w.post(f"/api/worker/jobs/{jid}/progress", headers=auth,
-               json={"stage": "frames", "frames_total": 1800, "chunk": first, "chunk_done": done})
-    job = c.get(f"/api/projects/{pid}").json["job"]
-    assert job["frames_done"] == 150 and job["engine"] == "free"
-    for first in (1, 901):
-        w.post(f"/api/worker/jobs/{jid}/segment/{first}", headers=auth,
-               data={"segment": (_io.BytesIO(b"mp4"), "s.mp4")}, content_type="multipart/form-data")
-    assert w.get(f"/api/worker/jobs/{jid}/segments", headers=auth).json["segments"] == [1, 901]
-    assert w.get(f"/api/worker/jobs/{jid}/segment/901.mp4", headers=auth).data == b"mp4"
-    w.post(f"/api/worker/jobs/{jid}/video", headers=auth,
-           data={"video": (_io.BytesIO(b"\x00\x00\x00\x18ftypmp42"), "f.mp4")}, content_type="multipart/form-data")
-    assert not app.store.segments_folder(jid).exists()
-    est = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
-    assert est["cost"] == 0 and est["free"] and not est["too_long"]
-    assert c.get(f"/projects/{pid}/estimate.json?quality=final&seconds=150&engine=free").json["too_long"]
+    state = c.get(f"/api/projects/{pid}").json
+    assert state["job"]["engine"] == "free" and state["machine"]["free_awake"]
+    before = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
+    assert before["cost"] == 0 and before["free"] and not before["measured"]
+    w.post(f"/api/worker/jobs/{jid}/video", headers=pc,
+           data={"video": (_io.BytesIO(b"\x00\x00\x00\x18ftypmp42"), "f.mp4"), "per_frame": "9.5"},
+           content_type="multipart/form-data")
+    after = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
+    assert after["measured"] and after["minutes"] > before["minutes"]
+
+
+def test_the_pc_installer_carries_the_sites_address(app):
+    import io as _io
+    import zipfile
+    c = client(app)
+    r = c.get("/pc-setup.zip")
+    z = zipfile.ZipFile(_io.BytesIO(r.data))
+    names = z.namelist()
+    assert "SiteTwin Renderer/Install SiteTwin Renderer.bat" in names
+    start = z.read("SiteTwin Renderer/start.ps1").decode("utf-8-sig")
+    assert "__SITETWIN_SITE__" not in start and "http://localhost" in start
+    assert app.test_client().get("/pc-setup.zip").status_code == 401

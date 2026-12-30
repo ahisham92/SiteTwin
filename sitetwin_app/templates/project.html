@@ -265,7 +265,7 @@
     <div class="cdt-card" data-make-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-sparkle"/></svg></span><div>
         <h2 class="cdt-title" data-make-title>{{ 'Make the film again' if done else 'The construction film' }}</h2>
-        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on GitHub's machines: a 2½ minute preview takes about an hour and a draft about 8 hours, so you can leave the page and come back.</p></div></div>
+        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on your own PC, which renders it and sends it back here: leave the page and come back when it is done.</p></div></div>
         {{ outcome('success', 'Free', 'check') }}</div>
       <div class="cdt-card-body">
         {% if p['model_name'] and p['latitude'] is not none %}
@@ -273,10 +273,15 @@
           <fieldset class="choices choices-2">
             <legend class="cdt-field-label">Made on</legend>
             <label class="choice"><input type="radio" name="engine" value="free" checked>
-              <span><span class="choice-top"><b>Free machines</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted">GitHub, up to 20 at once</span><span class="cdt-small choice-what">Costs nothing. Slower: the estimate below says how long.</span></span></label>
+              <span><span class="choice-top"><b>My PC (free)</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted" data-pc-word>{% if s['machine'].get('free_awake') %}{{ (s['machine'].get('pc_name') or 'Your PC')|replace('pc-', '') }} is on{% elif s['machine'].get('free_seen_ago') is not none %}Your PC is off: the film waits for it{% else %}Not set up yet{% endif %}</span><span class="cdt-small choice-what">Costs nothing. Your PC must be on while it renders.</span></span></label>
             <label class="choice"><input type="radio" name="engine" value="gpu">
               <span><span class="choice-top"><b>Cloud GPUs</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted">Modal, paid by the second</span><span class="cdt-small choice-what">Faster, when it cannot wait. The estimate shows the cost.</span></span></label>
           </fieldset>
+          <div class="cdt-infobar {{ '' if s['machine'].get('free_seen_ago') is none else 'hidden' }}" data-pc-setup>
+            <svg class="cdt-ico"><use href="#i-info"/></svg>
+            <div class="ib-text"><b>Set up your PC once.</b> Download the installer, unzip it and double-click <span class="cdt-kbd">Install SiteTwin Renderer</span>. It needs no admin rights: it puts everything in your own user folder, asks for the worker token once, and starts by itself whenever you sign in to Windows. A PC with an NVIDIA graphics card is fastest.</div>
+            <a class="cdt-btn sm" href="{{ url_for('pc_setup') }}" download><svg class="cdt-ico"><use href="#i-download"/></svg>Download the installer</a>
+          </div>
           <fieldset class="choices">
             <legend class="cdt-field-label">Quality</legend>
             {% for key, name, size, what, fps, per in QUALITY_CHOICES %}
@@ -350,11 +355,11 @@
           </div>
           <div class="estimate" data-estimate>
             <div><p class="cdt-stat-label">Time to make</p><p class="est-num" data-est-min>{{ estimates['draft']['minutes'] }} min</p></div>
-            <div><p class="cdt-stat-label" data-est-gpus-label>Machines</p><p class="est-num" data-est-gpus>{{ estimates['draft']['gpus'] }}</p></div>
+            <div><p class="cdt-stat-label" data-est-gpus-label>Machine</p><p class="est-num" data-est-gpus>{{ 'Your PC' if estimates['draft']['free'] else estimates['draft']['gpus'] }}</p></div>
             <div><p class="cdt-stat-label">Cost, about</p><p class="est-num" data-est-cost>{{ 'Free' if estimates['draft']['free'] else '$%.2f'|format(estimates['draft']['cost']) }}</p></div>
             <div><p class="cdt-stat-label">Frames</p><p class="est-num" data-est-frames>{{ estimates['draft']['frames'] }} frames</p></div>
           </div>
-          <div class="cdt-infobar warning hidden" data-too-long><svg class="cdt-ico"><use href="#i-warning"/></svg><div class="ib-text">Too long for the free machines at this quality (it would take over 20 hours): pick a lower quality, a shorter film, or the cloud GPUs.</div><span></span></div>
+          <div class="cdt-infobar warning hidden" data-too-long><svg class="cdt-ico"><use href="#i-warning"/></svg><div class="ib-text">Too long for your PC at this quality (it would take over a day and a half): pick a lower quality, a shorter film, or the cloud GPUs.</div><span></span></div>
           <div class="row"><button class="cdt-btn primary" data-render-button {{ 'disabled' if job and job['status'] in ('queued','running') }}><svg class="cdt-ico"><use href="#i-sparkle"/></svg>{{ 'Make it again' if done else 'Render the film' }}</button>
             <span class="cdt-small cdt-muted" data-machine-word></span></div>
         </form>

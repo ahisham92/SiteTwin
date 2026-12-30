@@ -18,8 +18,7 @@ from typing import Any
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 from . import __version__, ifc
-from .store import (FILM_OPTION_KEYS, FREE_MAX_PARTS, FREE_RUNNERS, FREE_SECONDS_PER_FRAME, FREE_SETUP_SECONDS,
-                    Store, StoreError, clean_film_options, free_parts)
+from .store import FILM_OPTION_KEYS, PC_SECONDS_PER_FRAME, PC_SETUP_SECONDS, Store, StoreError, clean_film_options
 
 #: Where a mounting site says who is asking: {"id", "name", "login"}.
 SITE_KEY = "sitetwin.site"
@@ -40,7 +39,7 @@ STAGES = [
     ("model", "Model", "The IFC model exported from Revit."),
     ("location", "Location", "Where it stands: the real surroundings are rebuilt from it."),
     ("sequence", "Sequence", "The order it goes up in, storey by storey."),
-    ("video", "Video", "The build as a film, made free on GitHub's machines (or on paid cloud GPUs)."),
+    ("video", "Video", "The build as a film, made free on your own PC (or on paid cloud GPUs)."),
 ]
 
 #: Each quality as offered on the page, with a rough render time per frame on one L4 GPU
@@ -56,18 +55,18 @@ MAX_GPUS = int(os.environ.get("SITETWIN_MAX_GPUS", "10"))
 SETUP_SECONDS = 150                # building the scene, once per GPU (measured 2026-11-14)
 
 
-def estimate(quality: str, seconds: float, engine: str = "gpu") -> dict[str, Any]:
-    """About how long a film takes and what it costs, as the render machines will split it."""
+def estimate(quality: str, seconds: float, engine: str = "gpu",
+             pc_speed: dict[str, float] | None = None) -> dict[str, Any]:
+    """About how long a film takes and what it costs, as the render machines will split it.
+    Free films are made on the person's own PC, at the speed it last measured (``pc_speed``)."""
     q = next((c for c in QUALITY_CHOICES if c[0] == quality), QUALITY_CHOICES[1])
     if engine == "free":
         frames = int(round(seconds * q[4]))
-        parts = free_parts(frames, q[0])
-        per_part = frames / parts * FREE_SECONDS_PER_FRAME.get(q[0], 115.0)
-        waves = -(-parts // FREE_RUNNERS)
-        wall = 600 + waves * (FREE_SETUP_SECONDS + per_part) + 300
-        return {"frames": frames, "gpus": min(parts, FREE_RUNNERS), "parts": parts,
-                "minutes": max(1, round(wall / 60)), "cost": 0.0, "free": True,
-                "too_long": parts > FREE_MAX_PARTS or wall > 20 * 3600}
+        measured = (pc_speed or {}).get(q[0])
+        per = float(measured) if measured else PC_SECONDS_PER_FRAME.get(q[0], 5.0)
+        wall = PC_SETUP_SECONDS + frames * per + 60
+        return {"frames": frames, "gpus": 1, "minutes": max(1, round(wall / 60)), "cost": 0.0,
+                "free": True, "measured": bool(measured), "too_long": wall > 36 * 3600}
     fps, per_frame = q[4], q[5]
     frames = int(round(seconds * fps))
     gpus = max(1, min(MAX_GPUS, int(frames // (fps * 15)) or 1))
@@ -186,6 +185,13 @@ def create_app(store: Store | None = None) -> Flask:
 
     # ---- what a page shows, also as JSON for the page to stay live ------------------
 
+    def pc_speed() -> dict[str, float]:
+        seen = app.store.last_seen("pc speed")
+        try:
+            return json.loads(seen["detail"]) if seen and seen.get("detail") else {}
+        except ValueError:
+            return {}
+
     def machine() -> dict[str, Any]:
         seen = app.store.last_seen("worker")
         ago = time.time() - seen["at"] if seen else None
@@ -194,7 +200,8 @@ def create_app(store: Store | None = None) -> Flask:
         return {"configured": bool(worker_token()), "seen_ago": ago,
                 "seen_detail": (seen or {}).get("detail"),
                 "awake": ago is not None and ago < 6 * 60,
-                "free_seen_ago": free_ago, "free_awake": free_ago is not None and free_ago < 30 * 60}
+                "free_seen_ago": free_ago, "free_awake": free_ago is not None and free_ago < 3 * 60,
+                "pc_name": (free or {}).get("detail")}
 
     def job_view(pid: int, job: dict[str, Any] | None) -> dict[str, Any] | None:
         if not job:
@@ -213,7 +220,7 @@ def create_app(store: Store | None = None) -> Flask:
             out["video_url"] = url_for("video", pid=pid, jid=job["id"])
         if job.get("preview"):
             out["preview_url"] = url_for("preview", pid=pid, jid=job["id"], v=int(job.get("updated") or 0))
-        out["estimate"] = estimate(job["quality"], job["seconds"], job.get("engine") or "gpu")
+        out["estimate"] = estimate(job["quality"], job["seconds"], job.get("engine") or "gpu", pc_speed())
         out["options_word"] = options_word(job.get("options"))
         return out
 
@@ -273,7 +280,7 @@ def create_app(store: Store | None = None) -> Flask:
         data = state(pid)
         return render_template("project.html", who=who, s=data, p=data["project"], stages=STAGES,
                                states=data["stages"], site_root=site_root(),
-                               estimates={c[0]: estimate(c[0], 150, "free") for c in QUALITY_CHOICES},
+                               estimates={c[0]: estimate(c[0], 150, "free", pc_speed()) for c in QUALITY_CHOICES},
                                view_state={"pid": pid, "max_gpus": MAX_GPUS})
 
     @app.get("/projects/<int:pid>/state.json")
@@ -288,7 +295,29 @@ def create_app(store: Store | None = None) -> Flask:
         except ValueError:
             seconds = 150.0
         return jsonify(estimate(request.args.get("quality", "draft"), max(10.0, min(600.0, seconds)),
-                                request.args.get("engine", "free")))
+                                request.args.get("engine", "free"), pc_speed()))
+
+    @app.get("/pc-setup.zip")
+    def pc_setup():
+        """The installer for SiteTwin Renderer, which makes the free films on a Windows PC, with
+        this site's address written in (the worker token is typed in by the person)."""
+        import io
+        import zipfile
+        from pathlib import Path
+        account()
+        site = url_for("home", _external=True).rstrip("/")
+        if site.startswith("http://") and not any(h in site for h in ("//localhost", "//127.0.0.1")):
+            site = "https://" + site[len("http://"):]
+        folder = Path(__file__).parent / "pc"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(folder.iterdir()):
+                data = f.read_bytes()
+                if f.suffix == ".ps1":
+                    data = data.decode("utf-8").replace("__SITETWIN_SITE__", site.replace("'", "''")).encode("utf-8-sig")
+                z.writestr(f"SiteTwin Renderer/{f.name}", data)
+        buf.seek(0)
+        return send_file(buf, mimetype="application/zip", as_attachment=True, download_name="SiteTwin Renderer.zip")
 
     @app.post("/projects/<int:pid>/rename")
     def rename_project(pid: int):
@@ -502,7 +531,7 @@ def create_app(store: Store | None = None) -> Flask:
 
     @app.get("/api/worker/waiting")
     def worker_waiting():
-        """A cheap look, before a free runner installs Blender: is anything waiting for it?"""
+        """Is anything waiting for this kind of machine? (a cheap look, without taking it)"""
         name = worker()
         engine = request.args.get("engine", "gpu")
         app.store.saw("free worker" if engine == "free" else "worker", name)
@@ -510,7 +539,7 @@ def create_app(store: Store | None = None) -> Flask:
 
     @app.get("/api/worker/jobs/<int:jid>")
     def worker_job(jid: int):
-        """A running job again, for the free runners that render its parts."""
+        """A running job again, for a machine that renders only a part of it."""
         worker()
         return job_payload(running(jid))
 
@@ -613,36 +642,15 @@ def create_app(store: Store | None = None) -> Flask:
             raise StoreError(400, "Send the video.")
         name = f"video_{jid}.mp4"
         upload.save(app.store.project_folder(job["project_id"]) / name)
+        if job.get("engine") == "free" and request.form.get("per_frame"):
+            # the PC's own speed, so the next estimate is its own
+            try:
+                speed = pc_speed()
+                speed[job["quality"]] = round(float(request.form["per_frame"]), 2)
+                app.store.saw("pc speed", json.dumps(speed))
+            except ValueError:
+                pass
         return jsonify(job=app.store.finish(jid, name, request.form.get("message", "")))
-
-    @app.post("/api/worker/jobs/<int:jid>/segment/<int:first>")
-    def worker_segment(jid: int, first: int):
-        """One free runner's part of the film (frames from ``first``), kept until it is joined."""
-        worker()
-        running(jid)
-        upload = request.files.get("segment")
-        if upload is None:
-            raise StoreError(400, "Send the segment.")
-        folder = app.store.segments_folder(jid)
-        folder.mkdir(exist_ok=True)
-        upload.save(folder / f"{first:06d}.mp4")
-        return jsonify(ok=True, have=sorted(int(f.stem) for f in folder.glob("*.mp4")))
-
-    @app.get("/api/worker/jobs/<int:jid>/segments")
-    def worker_segments(jid: int):
-        worker()
-        running(jid)
-        folder = app.store.segments_folder(jid)
-        return jsonify(segments=sorted(int(f.stem) for f in folder.glob("*.mp4")) if folder.exists() else [])
-
-    @app.get("/api/worker/jobs/<int:jid>/segment/<int:first>.mp4")
-    def worker_segment_file(jid: int, first: int):
-        worker()
-        running(jid)
-        path = app.store.segments_folder(jid) / f"{first:06d}.mp4"
-        if not path.exists():
-            abort(404)
-        return send_file(path, mimetype="video/mp4")
 
     @app.post("/api/worker/jobs/<int:jid>/failed")
     def worker_failed(jid: int):

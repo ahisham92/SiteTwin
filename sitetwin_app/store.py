@@ -49,8 +49,8 @@ CREATE TABLE IF NOT EXISTS seen (
 """
 
 QUALITIES = ("preview", "draft", "final", "4k")
-#: Where a film is rendered: 'free' on GitHub's free runners (the repository is public, so they
-#: cost nothing; slower, on CPUs), or 'gpu' on Modal's paid GPUs (faster).
+#: Where a film is rendered: 'free' on the person's own PC (tools/windows), or 'gpu' on Modal's
+#: paid GPUs.
 ENGINES = ("free", "gpu")
 #: Columns added after the first release, added to an older database when it is opened.
 LATER_COLUMNS = {
@@ -58,8 +58,8 @@ LATER_COLUMNS = {
              ("gpus", "INTEGER"), ("updated", "REAL"), ("cost", "REAL"), ("preview", "TEXT"),
              ("kind", "TEXT"),              # 'film' (NULL in older rows) or 'survey'
              ("options", "TEXT"),           # the film options chosen on the page (JSON)
-             ("engine", "TEXT"),            # 'free' (GitHub's runners) or 'gpu' (Modal; NULL in older rows)
-             ("chunks", "TEXT")],           # free renders: frames done by each runner, {first: done} (JSON)
+             ("engine", "TEXT"),            # 'free' (the person's own PC) or 'gpu' (Modal; NULL in older rows)
+             ("chunks", "TEXT")],           # a film split over machines: frames done by each, {first: done}
     # the project's drone survey: what was sent, how far it is (queued, running, ready, failed),
     # what the worker said, survey.json once made, and where the person placed it
     "projects": [("survey_name", "TEXT"), ("survey_state", "TEXT"), ("survey_message", "TEXT"),
@@ -68,24 +68,12 @@ LATER_COLUMNS = {
 #: What a survey's placement may hold, with its limits.
 PLACE_FIELDS = {"east": (-5000.0, 5000.0), "north": (-5000.0, 5000.0), "up": (-500.0, 500.0),
                 "turn": (-360.0, 360.0), "width": (0.0, 20000.0), "scale": (0.01, 100.0)}
-#: Free renders on GitHub's standard runners (4 CPUs). Seconds a frame, measured on Sibline
-#: (2026-12-30: draft about 115 s, preview about 9 s); the film is cut into parts of at most FREE_PART_SECONDS of
-#: rendering each (GitHub stops a job at 6 hours), FREE_RUNNERS of them at a time.
-FREE_SECONDS_PER_FRAME = {"preview": 12.0, "draft": 115.0, "final": 500.0, "4k": 1900.0}
-FREE_PART_SECONDS = 3.5 * 3600
-FREE_RUNNERS = 20
-FREE_MAX_PARTS = 240
-FREE_SETUP_SECONDS = 360
-
-
-def free_parts(frames: int, quality: str) -> int:
-    """How many parts a free film is cut into: enough that none runs over FREE_PART_SECONDS,
-    rounded up to whole waves of FREE_RUNNERS (a wave takes as long as its longest part), and
-    no part shorter than 30 frames."""
-    per = FREE_SECONDS_PER_FRAME.get(quality, FREE_SECONDS_PER_FRAME["draft"])
-    need = max(1, -(-int(frames * per) // int(FREE_PART_SECONDS)))
-    waves = -(-need // FREE_RUNNERS)
-    return max(1, min(waves * FREE_RUNNERS, frames // 30 or 1))
+#: Free films are made on a PC of the person's own (tools/windows), one film at a time.
+#: Seconds a frame before that PC has made one (a recent NVIDIA card; Cycles on its GPU, about
+#: as fast as Modal's L4), then what it last measured for each quality; and the setup a film
+#: takes (surroundings and scene) before its first frame.
+PC_SECONDS_PER_FRAME = {"preview": 1.5, "draft": 5.0, "final": 16.0, "4k": 60.0}
+PC_SETUP_SECONDS = 420
 
 
 #: The film options a person can choose on the page: surroundings, the opening from space, the
@@ -395,14 +383,7 @@ class Store:
         with self._db() as db:
             db.execute("UPDATE jobs SET preview=?, updated=? WHERE id=?", (name, time.time(), jid))
 
-    def segments_folder(self, jid: int) -> Path:
-        """Where the free runners leave their parts of a film until it is joined."""
-        job = self.job(jid)
-        return self.project_folder(job["project_id"]) / f"segments_{jid}"
-
     def finish(self, jid: int, video: str | None, message: str = "") -> dict[str, Any]:
-        import shutil
-        shutil.rmtree(self.segments_folder(jid), ignore_errors=True)
         status = "done" if video else "failed"
         with self._db() as db:
             db.execute("UPDATE jobs SET status=?, video=?, message=?, finished=?, updated=?, percent=?, stage=? "
