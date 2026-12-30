@@ -594,12 +594,15 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
         # people who stand on the site through the whole hold (one who arrives or leaves half
         # way would pop in or out of a still shot)
         seen = []
-        for fr in (f, f + length // 2, f + length - 1):
+        for fr in range(f, f + length, 6):
             sc.frame_set(fr)
             seen.append({w.name: w.matrix_world.translation.copy() for w in people
                          if w.matrix_world.translation.z > -100})
-        names = set(seen[0]) & set(seen[1]) & set(seen[2])
-        here = [seen[1][n] for n in names]
+        names = set.intersection(*(set(x) for x in seen))
+        # ... and stand still in one place through it
+        names = {n for n in names if all((x[n] - seen[0][n]).length < 0.3 for x in seen)}
+        sc.frame_set(f + length // 2)
+        here = [seen[0][n] for n in names]
         if here:
             # the biggest group: people working far from the rest are left out of the aim
             mx = sorted(v.x for v in here)[len(here) // 2]
@@ -639,7 +642,7 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
                     for j in (-0.4, 0.0, 0.4, 0.8):
                         dirn = (fwd + right * (i * tx) + upv * (j * ty)).normalized()
                         hit, loc, *_ = sc.ray_cast(dg, eye, dirn, distance=d * 1.5)
-                        if hit and (loc - eye).length < d * 0.7 and loc.z > cz + 2.5:
+                        if hit and (loc - eye).length < d * 0.85 and loc.z > cz + 2.5:
                             blocked += 1
                 score = n_seen * 10 - blocked * 8
                 if n_seen >= 2 and blocked <= 1 and (best is None or score > best[0]):
@@ -716,6 +719,8 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
             and (e.hi[1] - e.lo[1]) > 1.0 and (e.hi[2] - e.lo[2]) < 2.6 and e.hi[2] > 1.0
             and (e.hi[0] - e.lo[0]) * (e.hi[1] - e.lo[1]) >= 6.0]
 
+    kept: dict[int, tuple] = {}                             # person -> (spot, surface guid)
+    facing: dict[int, tuple] = {}                           # person -> (spot, heading)
     for st in tl.steps:
         chunk = max(12, (st.end - st.start) // 4)
         for f0 in range(st.start, st.end, chunk):
@@ -737,6 +742,15 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
             for k in range(len(people)):
                 if k >= st.crew:
                     break
+                # a person stays where they stand while that place is still by the work and
+                # clear of the machines: people who jump about every half second read as a flicker
+                was = kept.get(k)
+                if was is not None and any(e.guid == was[1] for e in tops) \
+                        and L.clear_spot(was[0], f0, f1, machines, gap=2.0) \
+                        and all(math.dist(was[0][:2], q[:2]) > 1.0 for q in spots):
+                    spots.append(was[0])
+                    continue
+                kept.pop(k, None)
                 for _ in range(20):
                     # never on the breakwater: only on what is built (the plant is on barges)
                     if not tops:
@@ -747,11 +761,14 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
                     p = (x, y, float(e.hi[2]))
                     if L.clear_spot(p, f0, f1, machines, gap=2.0) and all(math.dist(p[:2], q[:2]) > 1.0 for q in spots):
                         spots.append(p)
+                        kept[k] = (p, e.guid)
                         break
             for k, w in enumerate(people):
                 if k < len(spots):
+                    if facing.get(k, (None,))[0] != spots[k]:
+                        facing[k] = (spots[k], rng.uniform(-math.pi, math.pi))
                     w.location = spots[k]
-                    w.rotation_euler = (0, 0, rng.uniform(-math.pi, math.pi))
+                    w.rotation_euler = (0, 0, facing[k][1])
                     w.keyframe_insert("location", frame=f0)
                     w.keyframe_insert("rotation_euler", frame=f0)
                     w.keyframe_insert("location", frame=max(f0 + 1, f1 - 1))
