@@ -572,48 +572,90 @@ def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, 
 def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: float = 12.0,
                    hold: float = 3.0, fps: int = 24) -> list[tuple[int, int, str]]:
     """Close-ups of the crew at work: every ``every`` seconds of film, ``hold`` seconds from a
-    still camera (it never moves: a camera that travels made the site seem to turn) standing off
-    the water side of where the crew is then, about 30 m away and 12 m up, looking down at them,
-    so people, their gear and the plant beside them read. Returns the cuts (first frame, last
-    frame, camera name); the wide camera has the rest."""
+    still camera (it never moves: a camera that travels made the site seem to turn) about 50 m
+    off where the crew is working through that whole hold, looking down at them, so people,
+    their gear and the plant beside them read. A close-up is only cut in when the camera really
+    sees them: from a few places round the water side, the one is taken that sees most of the
+    crew (a ray to each person's chest) with nothing big in front (the crane's cab or boom, a
+    pile of stone): rays through the middle of the view must reach the work, not stop short.
+    When no place sees at least two people, the film stays on the wide shot. Returns the cuts
+    (first frame, last frame, camera name); the wide camera has the rest."""
     import bpy
+    from mathutils import Vector
     sc = bpy.context.scene
     cuts: list[tuple[int, int, str]] = []
     period, length = int(every * fps), int(hold * fps)
+    out = -side                                             # the water side
+    # (across, along, up) from the crew: straight off the water side, and swung either way
+    spots = [(36.0, 26.0, 20.0), (40.0, 0.0, 20.0), (36.0, -26.0, 20.0),
+             (24.0, 36.0, 22.0), (24.0, -36.0, 22.0)]
     f = period
     while f + length < tl.frames - fps:
-        mid = f + length // 2
-        sc.frame_set(mid)
-        here = [w.matrix_world.translation.copy() for w in people if w.matrix_world.translation.z > -100]
+        # people who stand on the site through the whole hold (one who arrives or leaves half
+        # way would pop in or out of a still shot)
+        seen = []
+        for fr in (f, f + length // 2, f + length - 1):
+            sc.frame_set(fr)
+            seen.append({w.name: w.matrix_world.translation.copy() for w in people
+                         if w.matrix_world.translation.z > -100})
+        names = set(seen[0]) & set(seen[1]) & set(seen[2])
+        here = [seen[1][n] for n in names]
         if here:
             # the biggest group: people working far from the rest are left out of the aim
             mx = sorted(v.x for v in here)[len(here) // 2]
             my = sorted(v.y for v in here)[len(here) // 2]
             here = [v for v in here if abs(v.x - mx) < 30 and abs(v.y - my) < 30]
+        best = None
         if len(here) >= 2:
             cx = sum(v.x for v in here) / len(here)
             cy = sum(v.y for v in here) / len(here)
             cz = sum(v.z for v in here) / len(here)
+            target = Vector((cx, cy, cz + 1.0))
+            dg = bpy.context.evaluated_depsgraph_get()
+            for (ac, al, up) in spots:
+                eye = Vector((cx + out * ac, cy + al, max(cz, sea) + up))
+                n_seen = sum(1 for v in here if _clear(sc, dg, eye, v + Vector((0, 0, 1.3)), 1.5))
+                fwd = (target - eye).normalized()
+                right = fwd.cross(Vector((0, 0, 1))).normalized()
+                upv = right.cross(fwd)
+                d = (target - eye).length
+                blocked = 0
+                for i in (-1, 0, 1):                        # nine rays through the middle third
+                    for j in (-1, 0, 1):
+                        aim = target + right * (i * d * 0.12) + upv * (j * d * 0.07)
+                        if not _clear(sc, dg, eye, aim, d * 0.35):
+                            blocked += 1
+                score = n_seen * 10 - blocked * 6
+                if n_seen >= 2 and blocked <= 1 and (best is None or score > best[0]):
+                    best = (score, eye, target)
+        if best:
             cam_data = bpy.data.cameras.new(f"closeup_{f}")
             cam_data.lens = 35
             cam_data.clip_end = 20000
             cam = bpy.data.objects.new(f"closeup_{f}", cam_data)
             sc.collection.objects.link(cam)
-            out = -side                                     # the water side
-            # about 50 m off: near enough that people stand 25 px tall in 720p, far enough that the
-            # crane and the work around them stay whole in the frame
-            cam.location = (cx + out * 36.0, cy + 26.0, max(cz, sea) + 20.0)
-            target = bpy.data.objects.new(f"closeup_target_{f}", None)
-            sc.collection.objects.link(target)
-            target.location = (cx, cy, cz + 1.0)
+            cam.location = best[1]
+            aim = bpy.data.objects.new(f"closeup_target_{f}", None)
+            sc.collection.objects.link(aim)
+            aim.location = best[2]
             c = cam.constraints.new("TRACK_TO")
-            c.target = target
+            c.target = aim
             c.track_axis = "TRACK_NEGATIVE_Z"
             c.up_axis = "UP_Y"
             cuts.append((f, f + length - 1, cam.name))
         f += period
     sc.frame_set(1)
+    print(f"  close-ups: {len(cuts)} cut in")
     return cuts
+
+
+def _clear(sc, dg, eye, point, slack: float) -> bool:
+    """True when nothing stands between the eye and a point more than ``slack`` metres short of
+    it (the person's own body, or the deck right at the target, is fine)."""
+    d = point - eye
+    dist = d.length
+    hit, loc, *_ = sc.ray_cast(dg, eye, d.normalized(), distance=dist)
+    return not hit or (loc - eye).length > dist - slack
 
 
 def _tip(root) -> tuple[float, float]:
