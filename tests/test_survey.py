@@ -73,7 +73,7 @@ def test_a_drone_video_goes_to_the_worker_and_comes_back_ready_to_place(app, mon
     # the film's job carries the survey and its placement
     c.post(f"/projects/{pid}/model", data={"model": (io.BytesIO(open("tests/fixtures/small.ifc", "rb").read()), "m.ifc")},
            content_type="multipart/form-data")
-    c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20"})
+    c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "20"})
     film = w.post("/api/worker/next", headers=auth).json
     assert film["job"]["kind"] == "film" and film["survey_place"]["width"] == 250.0
     assert w.get(film["survey_url"], headers=auth).data == _ready_zip()
@@ -88,13 +88,13 @@ def test_a_film_waits_while_the_survey_is_made_and_a_failed_survey_says_why(app,
            content_type="multipart/form-data")
     c.post(f"/projects/{pid}/survey", data={"survey": [(io.BytesIO(b"v"), "a.mov"), (io.BytesIO(b"t"), "a.SRT")]},
            content_type="multipart/form-data")
-    r = c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20"}, headers={"X-Requested-With": "fetch"})
+    r = c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "20"}, headers={"X-Requested-With": "fetch"})
     assert r.status_code == 409
     jid = w.post("/api/worker/next", headers=auth).json["job"]["id"]
     w.post(f"/api/worker/jobs/{jid}/failed", headers=auth, json={"message": "OpenDroneMap stopped: too few frames"})
     sv = c.get(f"/projects/{pid}/state.json").json["survey"]
     assert sv["state"] == "failed" and "too few" in sv["message"]
-    assert c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20"}).status_code == 302
+    assert c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "preview", "seconds": "20"}).status_code == 302
 
 
 def test_only_survey_files_are_taken(app):

@@ -345,10 +345,14 @@
     var update = function () {
       lengthWord.textContent = filmLength(+length.value);
       var q = (render.querySelector('input[name=quality]:checked') || {}).value || 'draft';
-      ask(ESTIMATE_URL + '?quality=' + q + '&seconds=' + length.value).then(function (e) {
+      var eng = (render.querySelector('input[name=engine]:checked') || {}).value || 'free';
+      ask(ESTIMATE_URL + '?quality=' + q + '&seconds=' + length.value + '&engine=' + eng).then(function (e) {
         $('[data-est-min]').textContent = duration(e.minutes * 60);
         $('[data-est-gpus]').textContent = e.gpus;
-        $('[data-est-cost]').textContent = '$' + e.cost.toFixed(2);
+        $('[data-est-gpus-label]').textContent = e.free ? 'Free machines' : 'GPUs';
+        $('[data-est-cost]').textContent = e.free ? 'Free' : '$' + e.cost.toFixed(2);
+        $('[data-too-long]').classList.toggle('hidden', !e.too_long);
+        $('[data-render-button]').disabled = !!e.too_long || !!(state.job && (state.job.status === 'queued' || state.job.status === 'running'));
         $('[data-est-frames]').textContent = e.frames.toLocaleString() + ' frames';
       }).catch(function () {});
     };
@@ -395,7 +399,15 @@
     $('[data-pct]').textContent = pct + '%';
     $('[data-pct-bar]').style.width = pct + '%';
     var title, sub = '';
-    if (j.status === 'queued') {
+    var free = j.engine === 'free';
+    if (j.status === 'queued' && free) {
+      title = 'Waiting for the free machines';
+      sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
+      if (j.waiting > 1800 && !(m.free_seen_ago != null && m.free_seen_ago < 1800)) {
+        sub += m.free_seen_ago == null ? ' The free machines have never checked in with this site: the repository\'s address or token may not match.'
+          : ' The free machines last checked in ' + duration(m.free_seen_ago) + ' ago. They look every 10 minutes, so this is late.';
+      } else sub += ' They look every 10 minutes (GitHub sometimes runs late), then work as the estimate said. You can leave this page.';
+    } else if (j.status === 'queued') {
       title = 'Waiting for a cloud GPU';
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
       if (j.waiting > 240 && !(m.seen_ago != null && m.seen_ago < 240)) {
@@ -411,11 +423,12 @@
     $('[data-live-sub]').textContent = sub;
     var bits = [];
     if (j.frames_total) bits.push((j.frames_done || 0).toLocaleString() + ' of ' + j.frames_total.toLocaleString() + ' frames');
-    if (j.gpus) bits.push(j.gpus + ' GPU' + (j.gpus > 1 ? 's' : ''));
+    if (j.gpus) bits.push(j.gpus + (free ? ' free machine' : ' GPU') + (j.gpus > 1 ? 's' : ''));
     if (j.elapsed) bits.push(duration(j.elapsed) + ' in');
     if (j.left) bits.push('about ' + duration(j.left) + ' left');
     else if (j.status === 'queued' && j.estimate) bits.push('about ' + duration(j.estimate.minutes * 60) + ' once started');
-    if (j.cost != null) bits.push('$' + j.cost.toFixed(2) + ' so far');
+    if (free) bits.push('free');
+    else if (j.cost != null) bits.push('$' + j.cost.toFixed(2) + ' so far');
     else if (j.estimate) bits.push('about $' + j.estimate.cost.toFixed(2) + ' in all');
     $('[data-numbers]').textContent = bits.join(' · ');
     var frame = $('[data-frame]');

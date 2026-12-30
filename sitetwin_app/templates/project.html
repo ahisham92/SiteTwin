@@ -265,11 +265,18 @@
     <div class="cdt-card" data-make-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-sparkle"/></svg></span><div>
         <h2 class="cdt-title" data-make-title>{{ 'Make the film again' if done else 'The construction film' }}</h2>
-        <p class="cdt-muted">The whole build, rendered in the cloud with the real plant and crews, in the order of the {{ 'stages' if staged else 'sequence' }}. It costs GPU time: the estimate below says about how much. Leave the page open to watch it come together, or come back later.</p></div></div>
-        <span class="cdt-badge">GPU render</span></div>
+        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on GitHub's machines: a 2½ minute preview takes about an hour and a draft about 8 hours, so you can leave the page and come back.</p></div></div>
+        {{ outcome('success', 'Free', 'check') }}</div>
       <div class="cdt-card-body">
         {% if p['model_name'] and p['latitude'] is not none %}
         <form method="post" action="{{ url_for('render_video', pid=p['id']) }}" class="stack" data-render>
+          <fieldset class="choices choices-2">
+            <legend class="cdt-field-label">Made on</legend>
+            <label class="choice"><input type="radio" name="engine" value="free" checked>
+              <span><span class="choice-top"><b>Free machines</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted">GitHub, up to 20 at once</span><span class="cdt-small choice-what">Costs nothing. Slower: the estimate below says how long.</span></span></label>
+            <label class="choice"><input type="radio" name="engine" value="gpu">
+              <span><span class="choice-top"><b>Cloud GPUs</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted">Modal, paid by the second</span><span class="cdt-small choice-what">Faster, when it cannot wait. The estimate shows the cost.</span></span></label>
+          </fieldset>
           <fieldset class="choices">
             <legend class="cdt-field-label">Quality</legend>
             {% for key, name, size, what, fps, per in QUALITY_CHOICES %}
@@ -287,7 +294,34 @@
                 <option value="google" {{ '' if marine else 'selected' }}>Google's photographed 3D city</option>
               </select>
               <span class="cdt-field-hint">Modelled: buildings, roads, trees and ground rebuilt from the map, 2.5 km round, clean and even. Google: the real place as photographed, softer up close.</span></label>
+            <label class="cdt-field"><span class="cdt-field-label">People at work</span>
+              <select class="cdt-select" name="crews">
+                <option value="1" selected>As planned for each step</option>
+                <option value="1.5">A busier site</option>
+                <option value="0.5">Fewer people</option>
+                <option value="0">No people</option>
+              </select>
+              <span class="cdt-field-hint">Crews in hi-vis on what is built, clear of the plant.</span></label>
+            <label class="cdt-field"><span class="cdt-field-label">First day on site</span>
+              <input class="cdt-input" type="date" name="start" value="">
+              <span class="cdt-field-hint">Sets the week and month on the clock, and the sun of the season. Empty: today.</span></label>
+            <label class="cdt-field"><span class="cdt-field-label">Captions</span>
+              <select class="cdt-select" name="captions">
+                <option value="full" selected>Title, clock, the step being built, progress</option>
+                <option value="light">Title, clock and progress only</option>
+                <option value="credits">None (the map and model credits stay)</option>
+              </select></label>
+            <label class="cdt-field"><span class="cdt-field-label">Title on the film</span>
+              <input class="cdt-input" name="title" maxlength="80" placeholder="{{ p['name'] }}">
+              <span class="cdt-field-hint">Empty: the project's name.</span></label>
             {% if not staged %}
+            <label class="cdt-field"><span class="cdt-field-label">Camera</span>
+              <select class="cdt-select" name="camera">
+                <option value="0" selected>Held still, as a time-lapse camera</option>
+                <option value="30">A slow drift round the site</option>
+                <option value="90">A quarter turn round the site</option>
+              </select>
+              <span class="cdt-field-hint">Held still keeps cranes from seeming to turn.</span></label>
             <label class="cdt-field"><span class="cdt-field-label">Opening</span>
               <select class="cdt-select" name="fly_in">
                 <option value="yes" selected>From space down to the site</option>
@@ -316,10 +350,11 @@
           </div>
           <div class="estimate" data-estimate>
             <div><p class="cdt-stat-label">Time to make</p><p class="est-num" data-est-min>{{ estimates['draft']['minutes'] }} min</p></div>
-            <div><p class="cdt-stat-label">GPUs</p><p class="est-num" data-est-gpus>{{ estimates['draft']['gpus'] }}</p></div>
-            <div><p class="cdt-stat-label">Cost, about</p><p class="est-num" data-est-cost>${{ '%.2f'|format(estimates['draft']['cost']) }}</p></div>
+            <div><p class="cdt-stat-label" data-est-gpus-label>Machines</p><p class="est-num" data-est-gpus>{{ estimates['draft']['gpus'] }}</p></div>
+            <div><p class="cdt-stat-label">Cost, about</p><p class="est-num" data-est-cost>{{ 'Free' if estimates['draft']['free'] else '$%.2f'|format(estimates['draft']['cost']) }}</p></div>
             <div><p class="cdt-stat-label">Frames</p><p class="est-num" data-est-frames>{{ estimates['draft']['frames'] }} frames</p></div>
           </div>
+          <div class="cdt-infobar warning hidden" data-too-long><svg class="cdt-ico"><use href="#i-warning"/></svg><div class="ib-text">Too long for the free machines at this quality (it would take over 20 hours): pick a lower quality, a shorter film, or the cloud GPUs.</div><span></span></div>
           <div class="row"><button class="cdt-btn primary" data-render-button {{ 'disabled' if job and job['status'] in ('queued','running') }}><svg class="cdt-ico"><use href="#i-sparkle"/></svg>{{ 'Make it again' if done else 'Render the film' }}</button>
             <span class="cdt-small cdt-muted" data-machine-word></span></div>
         </form>
@@ -340,7 +375,7 @@
     <details class="cdt-card quick-look" data-film-free>
       <summary class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-film"/></svg></span><div>
         <h2 class="cdt-title">Quick look in the browser</h2>
-        <p class="cdt-muted">A rough, free run-through played here in your browser, to check the order before paying for a render. Simpler than the rendered film: plain plant, the aerial photograph as ground. Click to open it.</p></div></div>
+        <p class="cdt-muted">A rough, free run-through played here in your browser, to check the order before making the film. Simpler than the rendered film: plain plant, the aerial photograph as ground. Click to open it.</p></div></div>
         {{ outcome('success', 'Free', 'check') }}</summary>
       <div class="cdt-card-body stack">
         <div class="viewer film-view" data-film data-model="{{ url_for('model_file', pid=p['id']) }}" data-steps="{{ url_for('steps', pid=p['id']) }}"

@@ -1,0 +1,102 @@
+name: Free film
+
+# Makes the films asked for on the website with "Free" chosen, on GitHub's standard runners,
+# which cost nothing for a public repository. Every 10 minutes it asks the site for a waiting
+# film; if there is one, it is planned once, rendered in up to 20 parts side by side, joined,
+# and sent back to the site (tools/free_film.py). Nothing about the project goes into the logs,
+# the cache holds only map data and the plant models (never the IFC or a drone survey), and
+# no artifact is kept.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SITETWIN_SITE_URL: ${{ secrets.SITETWIN_SITE_URL }}
+  SITETWIN_WORKER_TOKEN: ${{ secrets.SITETWIN_WORKER_TOKEN }}
+  SITETWIN_GOOGLE_KEY: ${{ secrets.SITETWIN_GOOGLE_KEY }}
+  SITETWIN_SKETCHFAB_TOKEN: ${{ secrets.SITETWIN_SKETCHFAB_TOKEN }}
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      jid: ${{ steps.claim.outputs.jid }}
+      parts: ${{ steps.claim.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Is a free film waiting?
+        id: peek
+        run: python tools/free_film.py peek
+      - name: Install the renderer
+        if: steps.peek.outputs.waiting != '0'
+        run: |
+          sudo apt-get -qq install -y ffmpeg libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libgomp1 > /dev/null
+          pip install -q bpy==5.2.3 "ifcopenshell>=0.8" numpy pillow flask
+      - name: Take the film and plan it
+        id: claim
+        if: steps.peek.outputs.waiting != '0'
+        run: python tools/free_film.py claim
+      - name: Hand the planned scene to the other runners
+        if: steps.claim.outputs.jid != '0' && steps.claim.outputs.jid != ''
+        uses: actions/cache/save@v4
+        with:
+          path: work
+          key: free-film-${{ github.run_id }}
+
+  render:
+    needs: claim
+    if: needs.claim.outputs.jid != '0' && needs.claim.outputs.jid != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        part: ${{ fromJSON(needs.claim.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the renderer
+        run: |
+          sudo apt-get -qq install -y ffmpeg libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libgomp1 > /dev/null
+          pip install -q bpy==5.2.3 "ifcopenshell>=0.8" numpy pillow flask
+      - uses: actions/cache/restore@v4
+        with:
+          path: work
+          key: free-film-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Render this part
+        run: python tools/free_film.py render ${{ matrix.part }}
+
+  join:
+    needs: [claim, render]
+    if: always() && needs.claim.outputs.jid != '0' && needs.claim.outputs.jid != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          sudo apt-get -qq install -y ffmpeg > /dev/null
+          pip install -q numpy pillow flask
+      - uses: actions/cache/restore@v4
+        with:
+          path: work
+          key: free-film-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Join the film and send it
+        run: python tools/free_film.py join

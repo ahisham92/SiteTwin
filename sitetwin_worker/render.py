@@ -47,8 +47,11 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
-def caption(path: Path, frame: int, tl, title: str, credits: list[str], start: dt.date | None = None) -> None:
-    """The step being built, a progress bar across the build, and the credits, burnt into the frame."""
+def caption(path: Path, frame: int, tl, title: str, credits: list[str], start: dt.date | None = None,
+            mode: str = "full") -> None:
+    """The step being built, a progress bar across the build, and the credits, burnt into the frame.
+    ``mode``: 'full'; 'light' (title, clock and progress, no step line); 'credits' (the credits
+    alone, which the map and model sources ask for)."""
     im = Image.open(path).convert("RGB")
     W, H = im.size
     u = H / 1080
@@ -77,22 +80,28 @@ def caption(path: Path, frame: int, tl, title: str, credits: list[str], start: d
         line = ""
     pad = int(36 * u)
     box_h = int(112 * u)
-    d.rectangle([0, H - box_h - pad // 2, W, H], fill=(10, 16, 28, 150))
-    d.text((pad, H - box_h), title, font=_font(int(30 * u), True), fill=(255, 255, 255, 255))
-    # the job's own clock: weeks since the site was handed over, and the month it is
-    from .sequence import calendar, day_at
-    day = day_at(calendar(tl), frame)
-    when = (start or dt.date.today()) + dt.timedelta(days=int(day))
-    clock = f"Week {int(day // 7) + 1}  ·  {when.strftime('%B %Y')}"
-    tw = d.textlength(title, font=_font(int(30 * u), True))
-    d.text((pad + tw + int(24 * u), H - box_h + int(6 * u)), clock, font=_font(int(24 * u), True),
-           fill=(245, 165, 36, 255))
-    d.text((pad, H - box_h + int(42 * u)), line, font=_font(int(26 * u)), fill=(235, 238, 245, 255))
-    span = max(1, tl.build_end - tl.build_start)
-    prog = min(1.0, max(0.0, (frame - tl.build_start) / span))
-    bx0, bx1, by = pad, W - pad, H - int(18 * u)
-    d.rectangle([bx0, by - int(4 * u), bx1, by], fill=(255, 255, 255, 60))
-    d.rectangle([bx0, by - int(4 * u), bx0 + (bx1 - bx0) * prog, by], fill=(245, 165, 36, 255))
+    if mode == "light":
+        line = ""
+    if mode == "credits":
+        box_h, pad = int(8 * u), int(36 * u)
+    else:
+        d.rectangle([0, H - box_h - pad // 2, W, H], fill=(10, 16, 28, 150))
+    if mode != "credits":
+        d.text((pad, H - box_h), title, font=_font(int(30 * u), True), fill=(255, 255, 255, 255))
+        # the job's own clock: weeks since the site was handed over, and the month it is
+        from .sequence import calendar, day_at
+        day = day_at(calendar(tl), frame)
+        when = (start or dt.date.today()) + dt.timedelta(days=int(day))
+        clock = f"Week {int(day // 7) + 1}  ·  {when.strftime('%B %Y')}"
+        tw = d.textlength(title, font=_font(int(30 * u), True))
+        d.text((pad + tw + int(24 * u), H - box_h + int(6 * u)), clock, font=_font(int(24 * u), True),
+               fill=(245, 165, 36, 255))
+        d.text((pad, H - box_h + int(42 * u)), line, font=_font(int(26 * u)), fill=(235, 238, 245, 255))
+        span = max(1, tl.build_end - tl.build_start)
+        prog = min(1.0, max(0.0, (frame - tl.build_start) / span))
+        bx0, bx1, by = pad, W - pad, H - int(18 * u)
+        d.rectangle([bx0, by - int(4 * u), bx1, by], fill=(255, 255, 255, 60))
+        d.rectangle([bx0, by - int(4 * u), bx0 + (bx1 - bx0) * prog, by], fill=(245, 165, 36, 255))
     if credits:
         # right-aligned lines no wider than 60% of the frame, in a strip just above the caption
         # band (inside it they ran over a long step line)
@@ -144,6 +153,9 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
     options = film_options(options)
     if "fly_in" in options:
         fly_in = options["fly_in"]
+    title = options.get("title") or title
+    if when is None and options.get("start"):
+        when = dt.datetime.combine(dt.date.fromisoformat(options["start"]), dt.time(10, 30))
 
     stage = on_stage or (lambda name: None)
     stage("starting")
@@ -207,6 +219,10 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         tl = sequence.plan_staged(elements, seconds=seconds, fps=q["fps"], stages=site.get("stages"), bays=bays)
     else:
         tl = sequence.plan(elements, seconds=seconds, fps=q["fps"], fly_in=fly_in)
+    if options.get("crews") is not None:
+        # fewer or more people at work: each step's crew scaled (none at all at 0)
+        for st in tl.steps:
+            st.crew = int(round(st.crew * options["crews"])) if st.crew else 0
     (out / "timeline.json").write_text(json.dumps(tl.as_dict(), indent=1))
     log(f"  {len(tl.steps)} steps, {tl.frames} frames")
     if prepare_only:
@@ -218,7 +234,7 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         shutil.rmtree(frames_dir)
     frames_dir.mkdir(exist_ok=True)
     opts = scene.Options(width=q["width"], height=q["height"], samples=q["samples"], fps=q["fps"], when=when,
-                         hour=options.get("hour"))
+                         hour=options.get("hour"), camera_turn=float(options.get("camera", 0.0)))
     if marine:
         from . import marine as marine_scene
         info = marine_scene.build(elements, tl, out / "environment", manifest, opts, frames_dir)
@@ -239,7 +255,8 @@ def run(ifc: Path, out: Path, lat: float | None = None, lon: float | None = None
         path = frames_dir / f"frame_{f:05d}.png"
         sc.render.filepath = str(path)
         bpy.ops.render.render(write_still=True)
-        caption(path, f, tl, title, manifest.get("credits", []), start=(when or dt.datetime.now()).date())
+        caption(path, f, tl, title, manifest.get("credits", []), start=(when or dt.datetime.now()).date(),
+                mode=options.get("captions", "full"))
         if on_frame:
             on_frame(i + 1, len(todo), path)
         if i == 0 or (i + 1) % 25 == 0:

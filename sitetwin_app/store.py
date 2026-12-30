@@ -49,12 +49,17 @@ CREATE TABLE IF NOT EXISTS seen (
 """
 
 QUALITIES = ("preview", "draft", "final", "4k")
+#: Where a film is rendered: 'free' on GitHub's free runners (the repository is public, so they
+#: cost nothing; slower, on CPUs), or 'gpu' on Modal's paid GPUs (faster).
+ENGINES = ("free", "gpu")
 #: Columns added after the first release, added to an older database when it is opened.
 LATER_COLUMNS = {
     "jobs": [("stage", "TEXT"), ("frames_done", "INTEGER"), ("frames_total", "INTEGER"),
              ("gpus", "INTEGER"), ("updated", "REAL"), ("cost", "REAL"), ("preview", "TEXT"),
              ("kind", "TEXT"),              # 'film' (NULL in older rows) or 'survey'
-             ("options", "TEXT")],          # the film options chosen on the page (JSON)
+             ("options", "TEXT"),           # the film options chosen on the page (JSON)
+             ("engine", "TEXT"),            # 'free' (GitHub's runners) or 'gpu' (Modal; NULL in older rows)
+             ("chunks", "TEXT")],           # free renders: frames done by each runner, {first: done} (JSON)
     # the project's drone survey: what was sent, how far it is (queued, running, ready, failed),
     # what the worker said, survey.json once made, and where the person placed it
     "projects": [("survey_name", "TEXT"), ("survey_state", "TEXT"), ("survey_message", "TEXT"),
@@ -63,15 +68,41 @@ LATER_COLUMNS = {
 #: What a survey's placement may hold, with its limits.
 PLACE_FIELDS = {"east": (-5000.0, 5000.0), "north": (-5000.0, 5000.0), "up": (-500.0, 500.0),
                 "turn": (-360.0, 360.0), "width": (0.0, 20000.0), "scale": (0.01, 100.0)}
+#: Free renders on GitHub's standard runners (4 CPUs). Seconds a frame, measured on Sibline
+#: (2026-12-30: draft about 115 s, preview about 9 s); the film is cut into parts of at most FREE_PART_SECONDS of
+#: rendering each (GitHub stops a job at 6 hours), FREE_RUNNERS of them at a time.
+FREE_SECONDS_PER_FRAME = {"preview": 12.0, "draft": 115.0, "final": 500.0, "4k": 1900.0}
+FREE_PART_SECONDS = 3.5 * 3600
+FREE_RUNNERS = 20
+FREE_MAX_PARTS = 240
+FREE_SETUP_SECONDS = 360
+
+
+def free_parts(frames: int, quality: str) -> int:
+    """How many parts a free film is cut into: enough that none runs over FREE_PART_SECONDS,
+    rounded up to whole waves of FREE_RUNNERS (a wave takes as long as its longest part), and
+    no part shorter than 30 frames."""
+    per = FREE_SECONDS_PER_FRAME.get(quality, FREE_SECONDS_PER_FRAME["draft"])
+    need = max(1, -(-int(frames * per) // int(FREE_PART_SECONDS)))
+    waves = -(-need // FREE_RUNNERS)
+    return max(1, min(waves * FREE_RUNNERS, frames // 30 or 1))
+
+
 #: The film options a person can choose on the page: surroundings, the opening from space, the
-#: bay length of marine works (built end-on from the root) and the hour of their one steady light.
+#: bay length of marine works (built end-on from the root), the hour of their one steady light,
+#: the camera's travel round the site (degrees), how many people work, the first day on site
+#: (for the clock and the sun), the captions, and the title on the film.
 SURROUNDINGS = ("model", "google")
-NUMBER_OPTIONS = {"bays": (0.0, 200.0, float), "hour": (6, 18, int)}
+CAPTIONS = ("full", "light", "credits")
+NUMBER_OPTIONS = {"bays": (0.0, 200.0, float), "hour": (6, 18, int), "camera": (0.0, 360.0, float),
+                  "crews": (0.0, 2.0, float)}
+FILM_OPTION_KEYS = ("surroundings", "fly_in", "bays", "hour", "camera", "crews", "start", "captions", "title")
 
 
 def clean_film_options(raw: Any) -> dict[str, Any]:
     """Film options (a dict, or its JSON), checked: unknown or out-of-range values are dropped,
     so an old job or a hand-made request falls back to the defaults."""
+    import datetime as dt
     if isinstance(raw, str):
         try:
             raw = json.loads(raw) if raw.strip() else {}
@@ -81,6 +112,8 @@ def clean_film_options(raw: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if raw.get("surroundings") in SURROUNDINGS:
         out["surroundings"] = raw["surroundings"]
+    if raw.get("captions") in CAPTIONS:
+        out["captions"] = raw["captions"]
     if raw.get("fly_in") not in (None, ""):
         out["fly_in"] = str(raw["fly_in"]).lower() in ("1", "true", "yes", "on")
     for key, (lo, hi, kind) in NUMBER_OPTIONS.items():
@@ -92,6 +125,15 @@ def clean_film_options(raw: Any) -> dict[str, Any]:
             continue
         if lo <= v <= hi:
             out[key] = v
+    try:
+        start = dt.date.fromisoformat(str(raw.get("start") or ""))
+        if 1990 <= start.year <= 2100:
+            out["start"] = start.isoformat()
+    except ValueError:
+        pass
+    title = " ".join(str(raw.get("title") or "").split())[:80]
+    if title:
+        out["title"] = title
     return out
 
 
@@ -199,7 +241,7 @@ class Store:
     # ---- render jobs ----------------------------------------------------------------
 
     def queue_render(self, owner: str, pid: int, quality: str = "draft", seconds: float = 150,
-                     options: dict[str, Any] | None = None) -> dict[str, Any]:
+                     options: dict[str, Any] | None = None, engine: str = "free") -> dict[str, Any]:
         project = self.project(owner, pid)
         if not project["model_name"]:
             raise StoreError(400, "Upload the IFC model first.")
@@ -207,6 +249,8 @@ class Store:
             raise StoreError(400, "Set the location first: the surroundings are fetched from it.")
         if quality not in QUALITIES:
             raise StoreError(400, "Unknown quality.")
+        if engine not in ENGINES:
+            raise StoreError(400, "Unknown way of rendering.")
         seconds = float(seconds)
         if not 10 <= seconds <= 600:
             raise StoreError(400, "A film runs between 10 seconds and 10 minutes.")
@@ -217,9 +261,9 @@ class Store:
                 raise StoreError(409, "A video of this project is already being made.")
             if project.get("survey_state") in ("queued", "running"):
                 raise StoreError(409, "The drone survey is still being made: the film waits for it.")
-            cur = db.execute("INSERT INTO jobs (project_id, owner, quality, seconds, status, stage, created, kind, options) "
-                             "VALUES (?,?,?,?,'queued','queued',?,'film',?)",
-                             (pid, owner, quality, seconds, time.time(), json.dumps(clean_film_options(options))))
+            cur = db.execute("INSERT INTO jobs (project_id, owner, quality, seconds, status, stage, created, kind, "
+                             "options, engine) VALUES (?,?,?,?,'queued','queued',?,'film',?,?)",
+                             (pid, owner, quality, seconds, time.time(), json.dumps(clean_film_options(options)), engine))
             jid = cur.lastrowid
         return self.job(jid)
 
@@ -291,18 +335,34 @@ class Store:
         self._update(pid, {"survey_name": None, "survey_state": None, "survey_info": None,
                            "survey_message": None, "survey_place": None})
 
-    def claim(self, worker: str) -> dict[str, Any] | None:
-        """The oldest waiting job (or one whose worker went quiet), now running for this worker."""
+    @staticmethod
+    def _which(engine: str) -> str:
+        if engine == "free":
+            return "COALESCE(kind,'film')='film' AND engine='free'"
+        return "(kind='survey' OR COALESCE(engine,'gpu')='gpu')"
+
+    def waiting(self, engine: str = "gpu") -> int:
+        """How many jobs for this kind of machine wait (or were dropped by a quiet worker)."""
+        with self._db() as db:
+            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE ({self._which(engine)}) AND (status='queued' OR "
+                              "(status='running' AND COALESCE(updated, started) < ?))",
+                              (time.time() - STALE_SECONDS,)).fetchone()[0]
+
+    def claim(self, worker: str, engine: str = "gpu") -> dict[str, Any] | None:
+        """The oldest waiting job (or one whose worker went quiet), now running for this worker.
+        ``engine='free'``: only films for GitHub's free runners; otherwise (the paid cloud machine)
+        drone surveys and the films asked for on GPUs."""
         now = time.time()
+        which = self._which(engine)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM jobs WHERE status='queued' OR (status='running' AND COALESCE(updated, started) < ?) "
-                "ORDER BY id LIMIT 1", (now - STALE_SECONDS,)).fetchone()
+                f"SELECT * FROM jobs WHERE ({which}) AND (status='queued' OR (status='running' AND "
+                "COALESCE(updated, started) < ?)) ORDER BY id LIMIT 1", (now - STALE_SECONDS,)).fetchone()
             if row is None:
                 return None
             db.execute("UPDATE jobs SET status='running', worker=?, started=?, updated=?, percent=0, message=?, "
-                       "stage='starting', frames_done=0 WHERE id=?",
+                       "stage='starting', frames_done=0, chunks=NULL WHERE id=?",
                        (worker[:100], now, now, "Picked up by the render machine", row["id"]))
         return self.job(row["id"])
 
@@ -317,15 +377,32 @@ class Store:
                 fields[key] = int(more[key])
         if more.get("cost") is not None:
             fields["cost"] = float(more["cost"])
-        cols = ", ".join(f"{k}=?" for k in fields)
         with self._db() as db:
+            if more.get("chunk") is not None and more.get("chunk_done") is not None:
+                # one of several runners: the film's frames done are the sum of theirs
+                row = db.execute("SELECT chunks, frames_total FROM jobs WHERE id=?", (jid,)).fetchone()
+                done = json.loads(row["chunks"] or "{}") if row else {}
+                done[str(int(more["chunk"]))] = int(more["chunk_done"])
+                fields["chunks"] = json.dumps(done)
+                fields["frames_done"] = sum(done.values())
+                total = fields.get("frames_total") or (row["frames_total"] if row else None)
+                if total:
+                    fields["percent"] = max(fields["percent"], min(95.0, 10.0 + 85.0 * fields["frames_done"] / total))
+            cols = ", ".join(f"{k}=?" for k in fields)
             db.execute(f"UPDATE jobs SET {cols} WHERE id=? AND status='running'", (*fields.values(), jid))
 
     def set_preview(self, jid: int, name: str) -> None:
         with self._db() as db:
             db.execute("UPDATE jobs SET preview=?, updated=? WHERE id=?", (name, time.time(), jid))
 
+    def segments_folder(self, jid: int) -> Path:
+        """Where the free runners leave their parts of a film until it is joined."""
+        job = self.job(jid)
+        return self.project_folder(job["project_id"]) / f"segments_{jid}"
+
     def finish(self, jid: int, video: str | None, message: str = "") -> dict[str, Any]:
+        import shutil
+        shutil.rmtree(self.segments_folder(jid), ignore_errors=True)
         status = "done" if video else "failed"
         with self._db() as db:
             db.execute("UPDATE jobs SET status=?, video=?, message=?, finished=?, updated=?, percent=?, stage=? "
