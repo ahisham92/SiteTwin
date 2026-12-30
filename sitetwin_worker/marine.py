@@ -491,6 +491,82 @@ def build_plant(elements: list[Element], tl: Timeline, line: tuple[float, float,
     return machines
 
 
+# ---- life round the works: boats on the water, lorries on the land -------------------------
+
+def _wake(boat, length: float = 26.0) -> None:
+    """A boat's white wake: a V of churned water opening behind it (two thin strips on the
+    water, parented to the boat so they follow it)."""
+    import bpy
+    w = 1.6
+    verts = [(-5.0, -w, 0.0), (-5.0, w, 0.0), (-5.0 - length, w + length * 0.2, 0.0), (-5.0 - length, w + length * 0.2 - 2.5, 0.0),
+             (-5.0 - length, -w - length * 0.2 + 2.5, 0.0), (-5.0 - length, -w - length * 0.2, 0.0),
+             (-5.0 - length * 0.8, 0.9, 0.0), (-5.0 - length * 0.8, -0.9, 0.0)]
+    faces = [(0, 1, 3, 2)[::-1], (0, 5, 4, 1)[::-1], (0, 1, 6, 7)]
+    me = bpy.data.meshes.new("wake")
+    me.from_pydata(verts, [], [(1, 2, 3, 6), (0, 7, 4, 5), (0, 1, 6, 7)])
+    me.materials.append(M.get("wake"))
+    ob = bpy.data.objects.new("wake", me)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.parent = boat
+    ob.location = (0.0, 0.0, 0.45)
+
+
+def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, rng: random.Random,
+                  surface=None) -> list[L.Machine]:
+    """A port is never still: work boats and a supply barge cross the open water off the berth
+    face, each with its wake, round and round through the film; delivery lorries come down the
+    land to the root of the works and go back. Boats keep well off the structure; lorries stay
+    on the land, off the deck, so they never meet the crews."""
+    x0, y0, x1, y1 = fp
+    out = -line[2]
+    edge = x1 if out > 0 else x0
+    frames = tl.frames
+    made: list[L.Machine] = []
+    near = y0 + 0.45 * (y1 - y0)                         # off the berth face, away from the root's shore
+    span = (y1 - near) + 450.0
+    for k in range(4):
+        boat = workboat()
+        if k == 3:
+            boat.scale = (2.4, 2.0, 1.0)                    # the supply barge: longer, broader, slower
+        off = 70.0 + k * 55.0 + rng.uniform(-10, 10)
+        x = edge + out * off
+        speed = (0.9 if k == 3 else 1.6 + 0.3 * k) * (span / max(1, frames))
+        heading = 1 if k % 2 == 0 else -1
+        start = rng.uniform(0, span)
+        keys = []
+        step = max(1, frames // 60)
+        for f in range(1, frames + step, step):
+            d = (start + speed * f * 6.0) % span            # six passes or so a film
+            y = (near + d) if heading > 0 else (y1 + 450.0 - d)
+            keys.append((f, x, y, math.pi / 2 if heading > 0 else -math.pi / 2, sea - 0.4))
+        S._apply_keys(boat, keys)
+        # the jump back to the start is a cut, not a dash across the frame
+        for fc in S._curves(boat):
+            if fc.data_path in ("location", "rotation_euler"):
+                pts = fc.keyframe_points
+                for i in range(len(pts) - 1):
+                    if abs(pts[i + 1].co[1] - pts[i].co[1]) > span / 2:
+                        pts[i].interpolation = "CONSTANT"
+        _wake(boat, 30.0 if k == 3 else 24.0)
+    # lorries: from the land behind the root to the root of the works, and back
+    lx = (x0 + x1) / 2
+    root = y0 if abs(line[1]) >= 0 else y0
+    for k in range(2):
+        truck = E.flatbed_truck() if k == 0 else E.mixer_truck()
+        keys = []
+        period = max(48, frames // 9)
+        for f in range(1, frames + 1, max(1, period // 8)):
+            t = ((f + k * period / 2) % period) / period          # 0..1: in, wait, out
+            reach = min(1.0, t * 2.4) if t < 0.5 else max(0.0, 1.0 - (t - 0.5) * 2.4)
+            y = root - 160.0 + reach * 145.0
+            x = lx + (6.0 if k else -6.0)
+            z = surface(x, y) if surface else sea + 2.5
+            keys.append((f, x, y, math.pi / 2 if t < 0.5 else -math.pi / 2, z))
+        S._apply_keys(truck, keys)
+        made.append(L.Machine("lorry", 7.0, keys))
+    return made
+
+
 def _tip(root) -> tuple[float, float]:
     """A real crane model's boom tip, as (forward distance, height) from its origin: the
     furthest-forward point of its top fifth."""
@@ -596,7 +672,7 @@ def build_camera(fp, top: float, tl: Timeline, side: int, sea: float):
     bpy.context.scene.collection.objects.link(target)
     target.location = (cx, cy - length * 0.25, sea + 1.0)
     cam_data = bpy.data.cameras.new("camera")
-    cam_data.lens = 30
+    cam_data.lens = 36                                      # close enough that the crews and lorries read
     cam_data.clip_end = 20000
     cam = bpy.data.objects.new("camera", cam_data)
     bpy.context.scene.collection.objects.link(cam)
@@ -686,6 +762,16 @@ def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dic
     objs = build_model(elements, tl, sea)
     line = land_line(built, ground, sea)
     machines = build_plant(elements, tl, line, objs, rng, sea)
+    if around is not None:
+        land = bpy.data.objects.get("land")
+
+        def on_land(x: float, y: float) -> float:
+            if land is not None:
+                hit, loc, *_ = land.ray_cast((x, y, 300.0), (0.0, 0.0, -1.0))
+                if hit:
+                    return float(loc.z)
+            return sea + 2.5
+        machines += build_traffic(fp, line, tl, sea, rng, on_land)
     people = build_crews(elements, tl, line, machines, rng)
     clashes = S.check_clearance(people, machines, tl.frames)
     if around is not None:
