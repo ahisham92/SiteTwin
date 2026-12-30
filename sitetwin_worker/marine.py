@@ -585,6 +585,11 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
         mid = f + length // 2
         sc.frame_set(mid)
         here = [w.matrix_world.translation.copy() for w in people if w.matrix_world.translation.z > -100]
+        if here:
+            # the biggest group: people working far from the rest are left out of the aim
+            mx = sorted(v.x for v in here)[len(here) // 2]
+            my = sorted(v.y for v in here)[len(here) // 2]
+            here = [v for v in here if abs(v.x - mx) < 30 and abs(v.y - my) < 30]
         if len(here) >= 2:
             cx = sum(v.x for v in here) / len(here)
             cy = sum(v.y for v in here) / len(here)
@@ -595,7 +600,9 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
             cam = bpy.data.objects.new(f"closeup_{f}", cam_data)
             sc.collection.objects.link(cam)
             out = -side                                     # the water side
-            cam.location = (cx + out * 24.0, cy + 16.0, max(cz, sea) + 12.0)
+            # about 50 m off: near enough that people stand 25 px tall in 720p, far enough that the
+            # crane and the work around them stay whole in the frame
+            cam.location = (cx + out * 36.0, cy + 26.0, max(cz, sea) + 20.0)
             target = bpy.data.objects.new(f"closeup_target_{f}", None)
             sc.collection.objects.link(target)
             target.location = (cx, cy, cz + 1.0)
