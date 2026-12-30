@@ -586,6 +586,7 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
     cuts: list[tuple[int, int, str]] = []
     period, length = int(every * fps), int(hold * fps)
     out = -side                                             # the water side
+    curves = {w.name: [fc for fc in S._curves(w) if fc.data_path == "location"] for w in people}
     # (across, along, up) from the crew: straight off the water side, and swung either way
     spots = [(36.0, 26.0, 20.0), (40.0, 0.0, 20.0), (36.0, -26.0, 20.0),
              (24.0, 36.0, 22.0), (24.0, -36.0, 22.0)]
@@ -593,11 +594,12 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
     while f + length < tl.frames - fps:
         # people who stand on the site through the whole hold (one who arrives or leaves half
         # way would pop in or out of a still shot)
+        # read off their keys rather than setting the frame each time: setting a frame
+        # re-evaluates the whole scene, seconds each with the surroundings in
         seen = []
         for fr in range(f, f + length, 6):
-            sc.frame_set(fr)
-            seen.append({w.name: w.matrix_world.translation.copy() for w in people
-                         if w.matrix_world.translation.z > -100})
+            seen.append({n: v for n, v in ((w.name, _at(w, fr, curves)) for w in people)
+                         if v.z > -100})
         names = set.intersection(*(set(x) for x in seen))
         # ... and stand still in one place through it
         names = {n for n in names if all((x[n] - seen[0][n]).length < 0.3 for x in seen)}
@@ -666,6 +668,17 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
     sc.frame_set(1)
     print(f"  close-ups: {len(cuts)} cut in")
     return cuts
+
+
+def _at(obj, frame: int, curves: dict):
+    """Where a person (an unparented object keyed on its location) stands at a frame."""
+    from mathutils import Vector
+    v = Vector(obj.location)
+    for fc in curves.get(obj.name, []):
+        v[fc.array_index] = fc.evaluate(frame)
+    if obj.parent is not None:
+        return obj.parent.matrix_world @ v
+    return v
 
 
 def _clear(sc, dg, eye, point, slack: float) -> bool:
