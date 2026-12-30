@@ -419,9 +419,12 @@
     var title, sub = '';
     var free = j.engine === 'free';
     if (j.status === 'queued' && free) {
-      title = m.free_awake ? 'Your PC is about to start' : 'Waiting for your PC';
+      title = m.keys_ready === false ? 'Waiting for the real models' : (m.free_awake ? 'Your PC is about to start' : 'Waiting for your PC');
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
-      if (!m.free_awake) {
+      if (m.keys_ready === false) {
+        sub += ' The site does not have the keys for the real trucks, cranes, crews and city yet, so the film waits rather than look plain.'
+          + ' They arrive by themselves within 15 minutes of the website being reloaded.';
+      } else if (!m.free_awake) {
         sub += m.free_seen_ago == null ? ' No PC is connected yet: copy the connect code below, then click SiteTwin films in Revit.'
           : ' Your PC was last on ' + duration(m.free_seen_ago) + ' ago. Open Revit there and it starts the film by itself.';
       } else sub += ' It looks every 20 seconds.';

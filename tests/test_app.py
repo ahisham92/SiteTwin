@@ -224,6 +224,11 @@ def test_a_free_film_goes_to_the_persons_own_pc(app, monkeypatch):
     assert w.post("/api/worker/keys", headers=pc, json={"google": "x"}).status_code == 403  # only the site's own token
 
     assert w.get("/api/worker/waiting?engine=free", headers=pc).json["waiting"] == 1
+    held = w.post("/api/worker/next?engine=free", headers=pc).json         # no keys yet: it would look plain, so it waits
+    assert held["job"] is None and held["held"] == "keys"
+    assert c.get(f"/api/projects/{pid}").json["machine"]["keys_ready"] is False
+    w.post("/api/worker/keys", headers=auth, json={"sketchfab": "s1", "google": "g1"})
+    assert w.get("/api/worker/keys", headers=pc).json == {"sketchfab": "s1", "google": "g1"}
     got = w.post("/api/worker/next?engine=gpu", headers=pc).json            # a PC only ever gets free films
     jid = got["job"]["id"]
     from sitetwin_app.store import clean_film_options

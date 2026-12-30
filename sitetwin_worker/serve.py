@@ -263,7 +263,8 @@ def handle_survey(site: Site, got: dict[str, Any], workdir: Path, log=print, odm
 def fetch_keys(site: Site) -> None:
     """The Sketchfab token and Google key, from the site, when this machine was not given them (a person's own
     PC, set up by Sketch ProMax with nothing but its connect code). Best effort: without them the film still
-    renders, with plainer plant and no Google 3D city."""
+    renders, with plainer plant and no Google 3D city, so the site holds a PC's films until it has them and
+    this is asked again before each look for work until both are here."""
     if os.environ.get("SITETWIN_SKETCHFAB_TOKEN") and os.environ.get("SITETWIN_GOOGLE_KEY"):
         return
     try:
@@ -286,6 +287,8 @@ def serve(base: str, token: str | None = None, workdir: Path | None = None, ever
     what = "free films" if engine == "free" else "work"
     print(f"SiteTwin worker '{site.name}' asking {site.base} for {what} every {every:.0f} s")
     while True:
+        if engine == "free" and not (os.environ.get("SITETWIN_SKETCHFAB_TOKEN") and os.environ.get("SITETWIN_GOOGLE_KEY")):
+            fetch_keys(site)
         try:
             handled = work_once(site, workdir, engine=engine)
         except urllib.error.URLError as exc:
