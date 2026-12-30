@@ -197,8 +197,9 @@ def _hash(*v) -> float:
 
 
 #: plaster and stone of the coast's houses and blocks, seen from the air in daylight
-WALLS = [(0.62, 0.57, 0.49), (0.70, 0.66, 0.58), (0.56, 0.52, 0.46), (0.66, 0.64, 0.60),
-         (0.60, 0.50, 0.38), (0.72, 0.70, 0.66), (0.52, 0.49, 0.44)]
+#: (a shade darker than the paint chart: in full sun from the air they read white otherwise)
+WALLS = [(0.53, 0.48, 0.41), (0.60, 0.56, 0.48), (0.48, 0.44, 0.38), (0.57, 0.55, 0.51),
+         (0.52, 0.43, 0.32), (0.62, 0.60, 0.56), (0.45, 0.42, 0.37)]
 ROOFS = [(0.46, 0.45, 0.42), (0.52, 0.50, 0.46), (0.40, 0.39, 0.37), (0.45, 0.24, 0.16)]
 
 
