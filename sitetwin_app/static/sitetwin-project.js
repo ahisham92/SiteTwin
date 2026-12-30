@@ -338,6 +338,23 @@
     }).catch(function (err) { film = null; $('[data-film-msg]').textContent = 'The film could not open: ' + err.message; });
   }
 
+  // ---- free films on the person's PC: a one-time connect code for Sketch ProMax in Revit -------------
+  $$('[data-pc-connect]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var box = $('[data-pc-setup]');
+      box.classList.remove('hidden');
+      fetch(box.dataset.connectUrl, { method: 'POST', headers: { 'X-Requested-With': 'fetch' } })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var line = $('[data-connect-line]');
+          line.textContent = ' Copied. In Revit: Sketch ProMax tab › SiteTwin films (valid for 30 minutes). ' + d.connect;
+          line.classList.remove('hidden');
+          if (navigator.clipboard) navigator.clipboard.writeText(d.connect).catch(function () {});
+          if (window.CDT && CDT.toast) CDT.toast('Connect code copied. Now click SiteTwin films in Revit.');
+        }).catch(function () {});
+    });
+  });
+
   // ---- 4. the film -------------------------------------------------------------
   var render = $('[data-render]');
   if (render) {
@@ -405,8 +422,8 @@
       title = m.free_awake ? 'Your PC is about to start' : 'Waiting for your PC';
       sub = 'Asked ' + duration(j.waiting) + ' ago. ' + j.quality.charAt(0).toUpperCase() + j.quality.slice(1) + ', ' + filmLength(j.seconds) + '.';
       if (!m.free_awake) {
-        sub += m.free_seen_ago == null ? ' No PC has been set up yet: download the installer below and run it once.'
-          : ' Your PC was last on ' + duration(m.free_seen_ago) + ' ago. Turn it on and sign in, and it starts the film by itself.';
+        sub += m.free_seen_ago == null ? ' No PC is connected yet: copy the connect code below, then click SiteTwin films in Revit.'
+          : ' Your PC was last on ' + duration(m.free_seen_ago) + ' ago. Open Revit there and it starts the film by itself.';
       } else sub += ' It looks every 20 seconds.';
     } else if (j.status === 'queued') {
       title = 'Waiting for a cloud GPU';

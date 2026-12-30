@@ -15,7 +15,7 @@ import os
 import time
 from typing import Any
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 
 from . import __version__, ifc
 from .store import FILM_OPTION_KEYS, PC_SECONDS_PER_FRAME, PC_SETUP_SECONDS, Store, StoreError, clean_film_options
@@ -31,7 +31,7 @@ SURVEY_TYPES = (".mp4", ".mov", ".avi", ".mkv", ".m4v", ".ts", ".srt", ".jpg", "
 #: Answered without the site's sign-in: the stylesheet, and the render worker's API,
 #: where every call carries the worker's own token (SITETWIN_WORKER_TOKEN).
 def is_public(path: str) -> bool:
-    return path.startswith("/static/") or path.startswith("/api/worker/")
+    return path.startswith("/static/") or path.startswith("/api/worker/") or path == "/api/pair"
 
 
 #: The pipeline every project goes through, in order: (key, name, what it is).
@@ -195,13 +195,17 @@ def create_app(store: Store | None = None) -> Flask:
     def machine() -> dict[str, Any]:
         seen = app.store.last_seen("worker")
         ago = time.time() - seen["at"] if seen else None
-        free = app.store.last_seen("free worker")
-        free_ago = time.time() - free["at"] if free else None
+        try:
+            pcs = app.store.devices(account()["id"])
+        except StoreError:
+            pcs = []
+        last = next((d for d in pcs if d.get("seen")), None)
+        free_ago = time.time() - last["seen"] if last else None
         return {"configured": bool(worker_token()), "seen_ago": ago,
                 "seen_detail": (seen or {}).get("detail"),
                 "awake": ago is not None and ago < 6 * 60,
                 "free_seen_ago": free_ago, "free_awake": free_ago is not None and free_ago < 3 * 60,
-                "pc_name": (free or {}).get("detail")}
+                "pc_name": (last or {}).get("name"), "pcs": pcs, "pc_connected": bool(pcs)}
 
     def job_view(pid: int, job: dict[str, Any] | None) -> dict[str, Any] | None:
         if not job:
@@ -297,27 +301,33 @@ def create_app(store: Store | None = None) -> Flask:
         return jsonify(estimate(request.args.get("quality", "draft"), max(10.0, min(600.0, seconds)),
                                 request.args.get("engine", "free"), pc_speed()))
 
-    @app.get("/pc-setup.zip")
-    def pc_setup():
-        """The installer for SiteTwin Renderer, which makes the free films on a Windows PC, with
-        this site's address written in (the worker token is typed in by the person)."""
-        import io
-        import zipfile
-        from pathlib import Path
-        account()
+    def site_address() -> str:
+        """This site's own address, as a PC outside reaches it."""
         site = url_for("home", _external=True).rstrip("/")
         if site.startswith("http://") and not any(h in site for h in ("//localhost", "//127.0.0.1")):
             site = "https://" + site[len("http://"):]
-        folder = Path(__file__).parent / "pc"
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(folder.iterdir()):
-                data = f.read_bytes()
-                if f.suffix == ".ps1":
-                    data = data.decode("utf-8").replace("__SITETWIN_SITE__", site.replace("'", "''")).encode("utf-8-sig")
-                z.writestr(f"SiteTwin Renderer/{f.name}", data)
-        buf.seek(0)
-        return send_file(buf, mimetype="application/zip", as_attachment=True, download_name="SiteTwin Renderer.zip")
+        return site
+
+    @app.post("/pc/connect")
+    def pc_connect():
+        """A one-time connect code for a PC of this person's: copied here, picked up by Sketch ProMax in Revit
+        (SiteTwin films), which then makes this person's free films on that PC."""
+        who = account()
+        code = app.store.pair_code(who["id"])
+        return jsonify(code=code, connect=f"SITETWIN-CONNECT {site_address()} {code}")
+
+    @app.post("/api/pair")
+    def api_pair():
+        """A PC turns a connect code into its own token (once)."""
+        data = request.get_json(silent=True) or request.form
+        token = app.store.pair(str(data.get("code", "")), str(data.get("name", "PC")))
+        return jsonify(token=token, site=site_address())
+
+    @app.post("/pc/<int:did>/forget")
+    def pc_forget(did: int):
+        who = account()
+        app.store.forget_device(who["id"], did)
+        return jsonify(devices=app.store.devices(who["id"]))
 
     @app.post("/projects/<int:pid>/rename")
     def rename_project(pid: int):
@@ -506,15 +516,24 @@ def create_app(store: Store | None = None) -> Flask:
         return os.environ.get("SITETWIN_WORKER_TOKEN", "")
 
     def worker() -> str:
+        """The worker asking: the cloud machine (the site's worker token) or a person's own PC (its own token,
+        from a connect code), which may only make that person's free films (g.device)."""
         expected = worker_token()
         auth = request.headers.get("Authorization", "")
         given = auth[7:] if auth.lower().startswith("bearer ") else ""
-        if not expected or not hmac.compare_digest(given, expected):
+        g.device = None
+        if expected and given and hmac.compare_digest(given, expected):
+            return request.headers.get("X-Worker-Name", "worker")
+        device = app.store.device(given) if given else None
+        if device is None:
             raise StoreError(401, "Not a SiteTwin worker.")
-        return request.headers.get("X-Worker-Name", "worker")
+        g.device = device
+        return "pc-" + device["name"]
 
     def running(jid: int) -> dict[str, Any]:
         job = app.store.job(jid)
+        if g.get("device") and (job["owner"] != g.device["owner"] or job.get("engine") != "free"):
+            raise StoreError(403, "That film is not for this PC.")
         if job["status"] != "running":
             raise StoreError(409, "That job is not running.")
         return job
@@ -523,8 +542,12 @@ def create_app(store: Store | None = None) -> Flask:
     def worker_next():
         name = worker()
         engine = request.args.get("engine", "gpu")
-        app.store.saw("free worker" if engine == "free" else "worker", name)
-        job = app.store.claim(name, engine)
+        owner = None
+        if g.device:
+            engine, owner = "free", g.device["owner"]
+        else:
+            app.store.saw("free worker" if engine == "free" else "worker", name)
+        job = app.store.claim(name, engine, owner)
         if job is None:
             return jsonify(job=None)
         return job_payload(job)
@@ -534,8 +557,25 @@ def create_app(store: Store | None = None) -> Flask:
         """Is anything waiting for this kind of machine? (a cheap look, without taking it)"""
         name = worker()
         engine = request.args.get("engine", "gpu")
+        if g.device:
+            return jsonify(waiting=app.store.waiting("free", g.device["owner"]))
         app.store.saw("free worker" if engine == "free" else "worker", name)
         return jsonify(waiting=app.store.waiting(engine))
+
+    @app.route("/api/worker/keys", methods=["GET", "POST"])
+    def worker_keys():
+        """The Sketchfab token and Google key the films need (real plant models, Google's 3D city), kept on the
+        site so a PC needs no setting up. Set (POST) only with the site's own worker token, as the repository's
+        "Give the website the keys" workflow does; read (GET) by any worker."""
+        worker()
+        if request.method == "POST":
+            if g.device:
+                raise StoreError(403, "Only the site's worker token sets the keys.")
+            data = request.get_json(silent=True) or {}
+            for key in ("sketchfab", "google"):
+                if str(data.get(key) or "").strip():
+                    app.store.set_setting(f"key_{key}", str(data[key]).strip())
+        return jsonify({k: app.store.setting(f"key_{k}") for k in ("sketchfab", "google")})
 
     @app.get("/api/worker/jobs/<int:jid>")
     def worker_job(jid: int):

@@ -63,17 +63,25 @@ copy the new values into `cdt.css`.
   with Blender Cycles as the scriptable headless alternative. Real sun position from the
   site's coordinates and the programme dates.
 
-## Free films on your own PC
+## Free films on your own PC, from Revit
 
-Films asked for with **My PC (free)** on the Film tab are made by a Windows PC of your own
-(the paid cloud GPUs take only the others). On the Film tab, **Download the installer** gives
-`SiteTwin Renderer.zip` with the site's address written in (`sitetwin_app/pc/`). Unzip it and
-double-click **Install SiteTwin Renderer**: no admin rights are needed. It puts uv, Python 3.13,
-bpy, IfcOpenShell and ffmpeg in `%LOCALAPPDATA%\SiteTwinRenderer`, asks once for the worker token
-(and optionally the Sketchfab token and Google key; they are kept encrypted for that Windows
-user), and adds a shortcut to the Startup folder. When you sign in, it fetches the newest SiteTwin
-and runs `python -m sitetwin_worker serve --site <site> --engine free`, asking every 20 s. While
-a film renders it keeps the PC awake. After each film it reports the PC's speed a frame, so the
+Films asked for with **My PC (free)** on the Film tab are made by a Windows PC of your own (the
+paid cloud GPUs take only the others), through the **SiteTwin films** button on the Sketch ProMax
+tab in Revit. There is nothing to install:
+
+1. On the Film tab, **Copy connect code** copies a one-time line
+   `SITETWIN-CONNECT <site> <code>` (valid 30 minutes, `POST /pc/connect`).
+2. In Revit, click **SiteTwin films**. Sketch ProMax reads the line from the clipboard, pairs with
+   `POST /api/pair` and keeps the PC's own token (encrypted for that Windows user). The token only
+   ever gets that account's free films.
+3. The first time, it fetches uv, Python 3.13, bpy, IfcOpenShell, ffmpeg and this code into
+   `%LOCALAPPDATA%\SketchProMax\SiteTwin` (about 1 GB, no admin rights), then runs
+   `python -m sitetwin_worker serve --site <site> --engine free` as a separate low-priority process,
+   so Revit is not slowed. It starts again whenever Revit opens.
+
+The worker fetches the Sketchfab token and Google key from the site (`GET /api/worker/keys`); the
+workflow **Give the website the keys** copies them there from this repository's secrets. While a
+film renders the PC is kept awake. After each film the PC reports its speed a frame, so the
 estimate on the page becomes the PC's own.
 
 ## The render worker

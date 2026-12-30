@@ -265,7 +265,7 @@
     <div class="cdt-card" data-make-card>
       <div class="cdt-card-head"><div class="lead"><span class="cdt-ico-tile"><svg class="cdt-ico lg"><use href="#i-sparkle"/></svg></span><div>
         <h2 class="cdt-title" data-make-title>{{ 'Make the film again' if done else 'The construction film' }}</h2>
-        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on your own PC, which renders it and sends it back here: leave the page and come back when it is done.</p></div></div>
+        <p class="cdt-muted">The whole build, rendered with the real plant and crews in the order of the {{ 'stages' if staged else 'sequence' }}, and played here when it is ready. Made free on your PC by Sketch ProMax (SiteTwin films on its Revit tab), which renders it and sends it back here: leave the page and come back when it is done.</p></div></div>
         {{ outcome('success', 'Free', 'check') }}</div>
       <div class="cdt-card-body">
         {% if p['model_name'] and p['latitude'] is not none %}
@@ -273,15 +273,22 @@
           <fieldset class="choices choices-2">
             <legend class="cdt-field-label">Made on</legend>
             <label class="choice"><input type="radio" name="engine" value="free" checked>
-              <span><span class="choice-top"><b>My PC (free)</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted" data-pc-word>{% if s['machine'].get('free_awake') %}{{ (s['machine'].get('pc_name') or 'Your PC')|replace('pc-', '') }} is on{% elif s['machine'].get('free_seen_ago') is not none %}Your PC is off: the film waits for it{% else %}Not set up yet{% endif %}</span><span class="cdt-small choice-what">Costs nothing. Your PC must be on while it renders.</span></span></label>
+              <span><span class="choice-top"><b>My PC (free)</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted" data-pc-word>{% if s['machine'].get('free_awake') %}{{ (s['machine'].get('pc_name') or 'Your PC')|replace('pc-', '') }} is on{% elif s['machine'].get('pc_connected') %}Your PC is off (or Revit closed): the film waits for it{% else %}Turn it on in Revit, once{% endif %}</span><span class="cdt-small choice-what">Costs nothing. Rendered by Sketch ProMax on your PC, outside Revit.</span></span></label>
             <label class="choice"><input type="radio" name="engine" value="gpu">
               <span><span class="choice-top"><b>Cloud GPUs</b><i class="radio" aria-hidden="true"></i></span><span class="cdt-small cdt-muted">Modal, paid by the second</span><span class="cdt-small choice-what">Faster, when it cannot wait. The estimate shows the cost.</span></span></label>
           </fieldset>
-          <div class="cdt-infobar {{ '' if s['machine'].get('free_seen_ago') is none else 'hidden' }}" data-pc-setup>
+          <div class="cdt-infobar {{ 'hidden' if s['machine'].get('pc_connected') else '' }}" data-pc-setup data-connect-url="{{ url_for('pc_connect') }}">
             <svg class="cdt-ico"><use href="#i-info"/></svg>
-            <div class="ib-text"><b>Set up your PC once.</b> Download the installer, unzip it and double-click <span class="cdt-kbd">Install SiteTwin Renderer</span>. It needs no admin rights: it puts everything in your own user folder, asks for the worker token once, and starts by itself whenever you sign in to Windows. A PC with an NVIDIA graphics card is fastest.</div>
-            <a class="cdt-btn sm" href="{{ url_for('pc_setup') }}" download><svg class="cdt-ico"><use href="#i-download"/></svg>Download the installer</a>
+            <div class="ib-text"><b>Turn on free films in Revit, once.</b> Click <b>Copy connect code</b>, then in Revit click
+              <b>SiteTwin films</b> on the Sketch ProMax tab. It sets itself up (about 1 GB, the first time) and renders outside Revit, so Revit stays fast.
+              <span class="cdt-small cdt-muted connect-line hidden" data-connect-line></span></div>
+            <button type="button" class="cdt-btn sm" data-pc-connect><svg class="cdt-ico"><use href="#i-arrow-right"/></svg>Copy connect code</button>
           </div>
+          {% if s['machine'].get('pcs') %}
+          <p class="cdt-small cdt-muted pc-list" data-pc-list>Connected:
+            {% for d in s['machine']['pcs'] %}<span class="cdt-badge">{{ d['name'] }}</span> {% endfor %}
+            · <button type="button" class="cdt-btn sm subtle" data-pc-connect>Connect another PC</button></p>
+          {% endif %}
           <fieldset class="choices">
             <legend class="cdt-field-label">Quality</legend>
             {% for key, name, size, what, fps, per in QUALITY_CHOICES %}

@@ -1,0 +1,36 @@
+name: Give the website the keys
+
+# Copies the Sketchfab token and the Google key from this repository's secrets to the
+# SiteTwin website, which hands them to the PCs that render free films (Sketch ProMax in
+# Revit), so no PC needs them typed in. Runs when main changes, by hand, and once a day
+# (in case the website was reloaded from a fresh copy). Nothing secret is printed.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the keys
+        env:
+          SITE_URL: ${{ secrets.SITETWIN_SITE_URL }}
+          WORKER_TOKEN: ${{ secrets.SITETWIN_WORKER_TOKEN }}
+          GOOGLE_KEY: ${{ secrets.SITETWIN_GOOGLE_KEY }}
+          SKETCHFAB_TOKEN: ${{ secrets.SITETWIN_SKETCHFAB_TOKEN }}
+        run: |
+          trim() { printf '%s' "$1" | tr -d '[:space:]'; }
+          SITE_URL="$(trim "$SITE_URL")"; SITE_URL="${SITE_URL%/}"
+          [ -n "$SITE_URL" ] || { echo "::error::Secret SITETWIN_SITE_URL is missing"; exit 1; }
+          body="$(jq -n --arg g "$(trim "$GOOGLE_KEY")" --arg s "$(trim "$SKETCHFAB_TOKEN")" '{google:$g, sketchfab:$s}')"
+          code="$(curl -sS -o /tmp/out -w '%{http_code}' -X POST "$SITE_URL/api/worker/keys" \
+                   -H "Authorization: Bearer $(trim "$WORKER_TOKEN")" -H 'Content-Type: application/json' --data "$body" || true)"
+          case "$code" in
+            200) echo "The website has the keys." ;;
+            404) echo "::warning::The website does not have this version yet (pull and reload it on PythonAnywhere); try again after." ;;
+            *)   echo "::error::The website answered $code"; exit 1 ;;
+          esac
