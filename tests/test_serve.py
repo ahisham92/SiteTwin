@@ -21,7 +21,7 @@ def test_the_worker_takes_a_job_and_delivers_the_film(tmp_path, monkeypatch):
     pid = int(c.post("/projects", data={"name": "Berth 3"}).headers["Location"].split("/")[-1])
     c.post(f"/projects/{pid}/model", data={"model": (io.BytesIO(SMALL), "b.ifc")},
            content_type="multipart/form-data")
-    c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20"})
+    c.post(f"/projects/{pid}/render", data={"quality": "preview", "seconds": "20", "surroundings": "model", "fly_in": "no"})
 
     server = make_server("127.0.0.1", 0, app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -29,8 +29,10 @@ def test_the_worker_takes_a_job_and_delivers_the_film(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_run(ifc, out, lat, lon, seconds, quality, title, log, on_stage, on_frame, survey=None, survey_place=None):
-        seen.update(ifc=Path(ifc).read_bytes()[:12], lat=lat, quality=quality, title=title, survey=survey)
+    def fake_run(ifc, out, lat, lon, seconds, quality, title, log, on_stage, on_frame, survey=None, survey_place=None,
+                 options=None):
+        seen.update(ifc=Path(ifc).read_bytes()[:12], lat=lat, quality=quality, title=title, survey=survey,
+                    options=options)
         on_stage("frames")
         out.mkdir(parents=True, exist_ok=True)
         frame = out / "frame_00001.png"
@@ -49,6 +51,8 @@ def test_the_worker_takes_a_job_and_delivers_the_film(tmp_path, monkeypatch):
     finally:
         server.shutdown()
     assert seen["ifc"] == b"ISO-10303-21" and seen["quality"] == "preview" and seen["title"] == "Berth 3"
+    from sitetwin_worker.render import film_options
+    assert film_options(seen["options"]) == {"surroundings": "model", "fly_in": False}
     job = c.get(f"/api/projects/{pid}").json["job"]
     assert job["status"] == "done" and job["worker"] == "test-pc" and "osm" in job["message"]
 

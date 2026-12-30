@@ -267,3 +267,9 @@ main { padding: 26px 0 56px; }
 .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--cdt-warning);
   margin-right: 6px; animation: cdt-pulse 1.4s ease-in-out infinite; vertical-align: middle; }
 .player .cdt-select { width: auto; flex: none; }
+
+/* the browser's quick look, folded under the rendered film */
+.quick-look > summary { list-style: none; cursor: pointer; }
+.quick-look > summary::-webkit-details-marker { display: none; }
+.quick-look:not([open]) > summary { border-bottom: 0; }
+.film-options { gap: 14px; }

@@ -161,7 +161,8 @@ def handle(site: Site, got: dict[str, Any], workdir: Path, log=print) -> None:
         survey = fetch_survey(site, got, folder / f"job_{jid}")
         result = run(ifc, folder / f"job_{jid}", project["latitude"], project["longitude"],
                      seconds=job["seconds"], quality=job["quality"], title=project["name"], log=log,
-                     on_stage=rep.stage, on_frame=frame, survey=survey, survey_place=got.get("survey_place"))
+                     on_stage=rep.stage, on_frame=frame, survey=survey, survey_place=got.get("survey_place"),
+                     options=job.get("options"))
         rep.stage("uploading")
         missing = result["manifest"].get("missing", {})
         note = ("Without " + ", ".join(missing) + " (could not be fetched).") if missing else ""

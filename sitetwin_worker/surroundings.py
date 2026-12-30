@@ -3,8 +3,8 @@
 Draped aerial photographs and Google's photo-real mesh look soft and smeared next to a crisp
 model, so here the place is rebuilt from data, in the same materials and light as the works:
 
-* **Ground** from the terrain heights, in plain land, with rock along every shore (breakwaters,
-  armour, the coast). The aerial photograph is never shown: it only says where the sea is, which
+* **Ground** from the terrain heights, in plain land, and every shore (breakwaters, armour, the
+  coast) a clean rock slope of 1 in 1.5 in two tones of stone, as TritoMoor draws its mounds. The aerial photograph is never shown: it only says where the sea is, which
   coarse coastal heights cannot.
 * **Sea** everywhere the photograph shows water, out to the horizon.
 * **Buildings** from OpenStreetMap, extruded to their heights (or a believable spread), plastered
@@ -40,20 +40,215 @@ def sea_share(image: Path, n: int) -> np.ndarray:
     return np.asarray(img.convert("F").resize((n, n), Image.BILINEAR)) / 255.0
 
 
-def heights(manifest: dict[str, Any], folder: Path, sea: float) -> tuple[np.ndarray, np.ndarray, float]:
-    """The ground in the scene's levels (z), the sea mask, and the radius."""
+SLOPE = 1.5            # armour slopes, 1 in 1.5, as TritoMoor draws a rock mound
+BED = 7.0              # the sea bed this far under the sea
+CREST = 3.0            # the least height of land at the coast (a breakwater's crest)
+BREAKWATER_CREST = float(__import__("os").environ.get("SITETWIN_BREAKWATER_CREST", "5.6"))  # above the sea
+NEAR_WORKS = 60.0      # the photograph's breakwater strip this close to the works is redrawn
+THIN = 35.0            # land no further than this from the sea all across is a breakwater
+THIN_MASK = None       # set by heights(): the breakwaters' points
+LAND_CLASS = None      # set by heights(): soil / green / paved at each point, from the photograph
+COVER_FULL = None      # the same at the photograph's own resolution (for the ground texture and trees)
+UP = None              # set by heights(): metres in from the waterline at each point
+
+
+def _distance(mask: np.ndarray, h: float, cells: int) -> np.ndarray:
+    """Distance in metres from each point of ``mask`` to the nearest point outside it, up to
+    ``cells`` points away (further is given as that far); 0 outside the mask."""
+    n0, n1 = mask.shape
+    out = np.full(mask.shape, cells * h, dtype=np.float32)
+    pad = np.pad(~mask, cells, mode="edge")
+    for di in range(-cells, cells + 1):
+        for dj in range(-cells, cells + 1):
+            d = math.hypot(di, dj)
+            if d == 0 or d > cells:
+                continue
+            other = pad[cells + di:cells + di + n0, cells + dj:cells + dj + n1]
+            np.minimum(out, np.where(other, d * h, out), out=out)
+    return np.where(mask, out, 0.0)
+
+
+def heights(manifest: dict[str, Any], folder: Path, sea: float,
+            works: tuple[float, float, float, float] | None = None) -> tuple[np.ndarray, np.ndarray, float]:
+    """The ground in the scene's levels (z), the sea mask, and the radius.
+
+    The coast is drawn the way TritoMoor draws it: land flat at its own level, and wherever it
+    meets the sea a clean armour slope of 1 in 1.5 from the top edge down to the sea bed. The
+    waterline comes from the photograph (coastal heights are far too coarse for it), at about
+    3 m spacing, so breakwaters and the shore read as built rock mounds, not soft ramps."""
     r = float(manifest["radius"])
     raw = np.load(folder / manifest["terrain"]["file"]) if "terrain" in manifest else np.zeros((129, 129))
-    n = raw.shape[0]
-    share = sea_share(folder / manifest["imagery"]["file"], n) if "imagery" in manifest else (raw < 0.5).astype(float)
-    # Dry ground stays at least a metre up (coastal heights are coarse) and the sea bed drops
-    # away. Between them the ground slopes through the waterline where the photograph's share of
-    # water passes a half, so the coast is a smooth line where the sea meets a sloping shore, not
-    # the steps of the height grid.
-    t = np.clip((0.5 - share) / 0.2, -1.0, 1.0)               # 1 land, 0 the waterline, -1 sea
-    land = np.maximum(raw, 1.0) + sea
-    z = np.where(t >= 0, sea - 0.4 + t * (land - sea + 0.4), sea - 0.4 + t * 5.6)
-    return z, t < -0.999, r
+    n = 2 * (raw.shape[0] - 1) + 1 if raw.shape[0] < 900 else raw.shape[0]
+    h = 2 * r / (n - 1)
+    if "imagery" in manifest:
+        rgb = np.asarray(Image.open(folder / manifest["imagery"]["file"]).convert("RGB"), dtype=np.int16)
+        rr, gg, bb = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        wetp = ((bb > rr + 18) & (gg > rr + 12)).astype(np.uint8) * 255
+        img = Image.fromarray(wetp).filter(ImageFilter.MedianFilter(7)).filter(ImageFilter.GaussianBlur(2.5))
+        share = np.asarray(img.convert("F").resize((n, n), Image.BILINEAR)) / 255.0
+        _land_cover(rgb, n)
+    else:
+        share = np.asarray(Image.fromarray((raw < 0.5).astype(np.float32)).resize((n, n), Image.BILINEAR))
+    level = np.asarray(Image.fromarray(np.clip(raw, -20.0, 3000.0).astype(np.float32)).resize((n, n), Image.BILINEAR))
+    dry = share < 0.5
+    # the sea is the water that reaches the edge of the square: pools, blue roofs and dark
+    # shade inland that the photograph reads as water stay land (they dug pits in the hills)
+    water = ~dry
+    reach = np.zeros_like(water)
+    reach[0, :], reach[-1, :], reach[:, 0], reach[:, -1] = water[0, :], water[-1, :], water[:, 0], water[:, -1]
+    while True:                                       # grow from the edge through water only
+        p = np.pad(reach, 1)
+        grown = (p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) & water
+        if (grown == reach).all():
+            break
+        reach = grown
+    dry = ~reach
+    cells = max(int(math.ceil(SLOPE * (BED + BREAKWATER_CREST + 2.0) / h)), int(math.ceil(THIN / h)) + 1)
+    up = _distance(dry, h, cells) - h / 2                      # metres in from the waterline
+    down = _distance(~dry, h, cells) - h / 2                   # metres out from it
+    # a breakwater: land in a strip no wider than twice THIN, all of it a rock mound with a
+    # stone crest (its middle is never further than THIN from the sea)
+    # (the works themselves count as water here: the photograph shows the old deck as land, and
+    # the breakwater beside it would otherwise not read as a strip)
+    up_t = up
+    if works is not None:
+        k0, k1, k2, k3 = works
+        xs = np.linspace(-r, r, n)
+        ys = np.linspace(r, -r, n)
+        inw = ((ys[:, None] > k2) & (ys[:, None] < k3)) & ((xs[None, :] > k0) & (xs[None, :] < k1))
+        up_t = _distance(dry & ~inw, h, cells) - h / 2
+    far = np.asarray(Image.fromarray(up_t.astype(np.float32), "F").filter(ImageFilter.MaxFilter(2 * int(THIN / h) + 1)))
+    global THIN_MASK
+    THIN_MASK = dry & (far < THIN - h) & (up_t > 0)
+    if works is not None:
+        # the breakwater beside the works is drawn as a rock mound of its own (rock_mound), as
+        # TritoMoor draws it, not traced from the photograph: clear the photograph's strip there
+        gx = np.abs(xs[None, :] - np.clip(xs[None, :], k0, k1))
+        gy = np.abs(ys[:, None] - np.clip(ys[:, None], k2, k3))
+        clear = THIN_MASK & (np.hypot(gx, gy) < NEAR_WORKS)
+        clear = np.asarray(Image.fromarray(clear.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(5))) > 0
+        clear &= ~inw
+        if clear.any():
+            dry = dry & ~clear
+            up = _distance(dry, h, cells) - h / 2
+            down = _distance(~dry, h, cells) - h / 2
+            up_t = np.where(clear, 0.0, up_t)
+            far = np.where(clear, THIN, far)
+            THIN_MASK &= ~clear
+    # the land's own level, and at least +3 where it meets the sea, so the armour reads as a
+    # slope from crest to sea bed as in TritoMoor; a breakwater stands higher, its crest above
+    # the deck it shelters (rising to it over 10 m where it leaves the shore)
+    # further in than the distances were counted is simply inland: the land at its own level
+    # (counting stops at ``cells``, which must not cap the hills behind the coast)
+    up = np.where(up >= cells * h - h, 1e6, up)
+    global UP
+    UP = up
+    rise = np.clip((THIN - far) / 10.0, 0.0, 1.0) * (dry & (up_t > 0))
+    crest = CREST + (BREAKWATER_CREST - CREST) * rise
+    top = np.maximum(level, crest) + sea
+    z = np.where(dry, np.minimum(top, sea + np.maximum(up, 0.0) / SLOPE),
+                 np.maximum(sea - BED, sea - np.maximum(down, 0.0) / SLOPE))
+    return z.astype(np.float32), z <= sea - BED + 1e-3, r
+
+
+def _land_cover(rgb: np.ndarray, n: int) -> None:
+    """What covers the ground at each point, read from the photograph: 1 bare soil and dry
+    fields, 2 trees and green fields, 3 paved (asphalt, concrete yards, roofs). The photograph
+    here has a green cast (grey asphalt reads 50/54/41), so green means well clear of it, or
+    dark and green (tree crowns). Cleaned of specks, so each patch reads as a field or a yard."""
+    global LAND_CLASS
+    r, g, b = (rgb[..., k].astype(np.int16) for k in range(3))
+    wet = (b > r + 18) & (g > r + 12)
+    lum = (r + g + b) / 3.0
+    gm = g - (r + b) / 2.0
+    veg = (gm >= 15) & ((lum < 75) | (gm >= 26)) & ~wet
+    paved = ((r - b) < 18) & ~wet & ~veg
+    cls = np.where(veg, 2, np.where(paved, 3, 1)).astype(np.uint8)
+    full = Image.fromarray(cls).filter(ImageFilter.ModeFilter(5))
+    im = full.resize((n, n), Image.NEAREST)
+    LAND_CLASS = np.asarray(im.filter(ImageFilter.ModeFilter(3)))
+    global COVER_FULL
+    COVER_FULL = np.asarray(full)
+
+
+def cover_texture(r: float):
+    """The open ground as one material: dusty soil, olive green where the photograph shows trees
+    and green fields, worn grey where it shows paving, read from a soft mask at the photograph's
+    own 1.5 m and broken up by noise, so patches meet in natural curved edges, not 3 m steps."""
+    if COVER_FULL is None:
+        return None
+    import tempfile
+    import bpy
+    c = COVER_FULL
+    soft = [np.asarray(Image.fromarray(((c == k) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.2)))
+            for k in (2, 3)]
+    rgb = np.stack([soft[0], soft[1], np.zeros_like(soft[0])], axis=-1).astype(np.uint8)
+    path = Path(tempfile.mkdtemp()) / "cover.png"
+    Image.fromarray(rgb).save(path)
+    img = bpy.data.images.load(str(path))
+    img.colorspace_settings.name = "Non-Color"
+    img.pack()
+    return M.land_cover(img, r)
+
+
+def _hash(*v) -> float:
+    x = math.sin(sum(a * b for a, b in zip(v, (12.9898, 78.233, 37.719)))) * 43758.5453
+    return x - math.floor(x)
+
+
+#: plaster and stone of the coast's houses and blocks, seen from the air in daylight
+WALLS = [(0.62, 0.57, 0.49), (0.70, 0.66, 0.58), (0.56, 0.52, 0.46), (0.66, 0.64, 0.60),
+         (0.60, 0.50, 0.38), (0.72, 0.70, 0.66), (0.52, 0.49, 0.44)]
+ROOFS = [(0.46, 0.45, 0.42), (0.52, 0.50, 0.46), (0.40, 0.39, 0.37), (0.45, 0.24, 0.16)]
+
+
+def plant_trees(ground: "Surface", wet: np.ndarray, keep, sea: float, reach: float = 900.0,
+                spacing: float = 6.0) -> int:
+    """Tree crowns on the photograph's green patches (orchards, gardens, roadside trees) out to
+    ``reach`` metres from the works: a short trunk and a rounded crown, each its own size."""
+    if COVER_FULL is None:
+        return 0
+    import bmesh
+    import bpy
+    c = COVER_FULL
+    m = c.shape[0]
+    r = ground.r
+    k0, k1, k2, k3 = keep
+    cx, cy = (k0 + k1) / 2, (k2 + k3) / 2
+    crowns, trunks = bmesh.new(), bmesh.new()
+    count = 0
+    for y in np.arange(-r, r, spacing):
+        for x in np.arange(-r, r, spacing):
+            if math.hypot(x - cx, y - cy) > reach:
+                continue
+            jx = x + (_hash(x, y, 1) - 0.5) * spacing * 0.8
+            jy = y + (_hash(x, y, 2) - 0.5) * spacing * 0.8
+            j = int((jx + r) / (2 * r) * (m - 1))
+            i = int((r - jy) / (2 * r) * (m - 1))
+            if not (0 <= i < m and 0 <= j < m) or c[i, j] != 2:
+                continue
+            if k0 - 8 < jx < k1 + 8 and k2 - 8 < jy < k3 + 8:
+                continue
+            z = ground.at(jx, jy)
+            if z < sea + 1.0:
+                continue
+            rad = 1.8 + 1.6 * _hash(jx, jy, 3)
+            h = 1.6 + 1.2 * _hash(jx, jy, 4)
+            bmesh.ops.create_icosphere(crowns, subdivisions=2, radius=rad,
+                                       matrix=_translate(jx, jy, z + h + rad * 0.75) @ _scale(1.0, 1.0, 0.8))
+            bmesh.ops.create_cone(trunks, cap_ends=False, segments=5, radius1=0.18, radius2=0.12, depth=h + 0.5,
+                                  matrix=_translate(jx, jy, z + (h + 0.5) / 2))
+            count += 1
+    for name, bm, mat in (("trees_crowns", crowns, "tree_crown"), ("trees_trunks", trunks, "wood")):
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        for p in me.polygons:
+            p.use_smooth = True
+        me.materials.append(M.get(mat))
+        ob = bpy.data.objects.new(name, me)
+        bpy.context.scene.collection.objects.link(ob)
+    return count
 
 
 class Surface:
@@ -88,6 +283,10 @@ def _mesh(name: str, verts, faces, mats: list[str], mat_index=None):
     return ob
 
 
+def h_of(r: float, n: int) -> float:
+    return 2 * r / (n - 1)
+
+
 def build_ground(z: np.ndarray, wet: np.ndarray, r: float, keep: tuple[float, float, float, float],
                  sea: float, horizon: float = 25000.0):
     """The ground mesh: land, with rock wherever it meets the sea; nothing where it is all sea or
@@ -114,9 +313,29 @@ def build_ground(z: np.ndarray, wet: np.ndarray, r: float, keep: tuple[float, fl
     inside = (cx > k0) & (cx < k1) & (cy > k2) & (cy < k3)
     keep_face = ~w4.all(axis=1) & ~inside
     z4 = np.stack([z[:-1, :-1], z[1:, :-1], z[1:, 1:], z[:-1, 1:]], axis=-1).reshape(-1, 4)
-    rock = (s4.any(axis=1) | w4.any(axis=1) | (z4.min(axis=1) < sea + 0.9))[keep_face]
+    # the armour slope: any face that is not level (land tops are flat at their own level, the
+    # coarse heights inland vary slowly); in blocks of about 9 m of two tones, as TritoMoor
+    u4 = None
+    if UP is not None and UP.shape == z.shape:
+        u4 = np.stack([UP[:-1, :-1], UP[1:, :-1], UP[1:, 1:], UP[:-1, 1:]], axis=-1).reshape(-1, 4).min(axis=1)
+    coast = u4 < SLOPE * (BREAKWATER_CREST + 1.0) + 2 * h_of(r, n) if u4 is not None else np.ones(len(cx), bool)
+    slope = ((z4.max(axis=1) - z4.min(axis=1)) > 0.35 * h_of(r, n)) & (z4.min(axis=1) < sea + 8.0) & coast
+    slope |= (s4.any(axis=1) | w4.any(axis=1)) & (z4.min(axis=1) < sea + 0.5)
+    tone = ((np.floor(cx / 9.0) + np.floor(cy / 9.0)) % 2).astype(np.int32)
+    mat = np.where(slope, 1 + tone, 0)
+    if THIN_MASK is not None and THIN_MASK.shape == z.shape:
+        t4 = np.stack([THIN_MASK[:-1, :-1], THIN_MASK[1:, :-1], THIN_MASK[1:, 1:], THIN_MASK[:-1, 1:]], axis=-1).reshape(-1, 4)
+        mat = np.where((mat == 0) & t4.any(axis=1), 3, mat)          # a breakwater's crest
+    tex = cover_texture(r)
+    if tex is None and LAND_CLASS is not None and LAND_CLASS.shape == z.shape:
+        cover = LAND_CLASS[:-1, :-1].reshape(-1)
+        mat = np.where(mat == 0, np.select([cover == 2, cover == 3], [4, 5], 0), mat)
+    mat = mat[keep_face]
     faces = quads[keep_face]
-    _mesh("land", verts, faces, ["land", "rock"], rock.astype(np.int32))
+    ob = _mesh("land", verts, faces, ["land", "armour_a", "armour_b", "armour_top", "land_green", "land_paved"],
+               mat.astype(np.int32))
+    if tex is not None:
+        ob.data.materials[0] = tex
     # the run-out: each edge point carried straight out to the horizon at its own level
     ring = ([(0, j) for j in range(n)] + [(i, n - 1) for i in range(1, n)]
             + [(n - 1, j) for j in range(n - 2, -1, -1)] + [(i, 0) for i in range(n - 2, 0, -1)])
@@ -167,6 +386,16 @@ def build_osm(feats: list[dict[str, Any]], ground: Surface, wet: np.ndarray, kee
             meshes[mat] = bmesh.new()
         return meshes[mat]
 
+    def facades():
+        if "facade_real" not in meshes:
+            b = bmesh.new()
+            b.faces.layers.float_color.new("wall")
+            b.faces.layers.float_color.new("roof")
+            b.faces.layers.float.new("base")
+            b.faces.layers.float.new("top")
+            meshes["facade_real"] = b
+        return meshes["facade_real"]
+
     counts = {"buildings": 0, "greenhouses": 0, "tanks": 0, "roads": 0}
     for f in feats:
         pts = f["points"]
@@ -191,22 +420,51 @@ def build_osm(feats: list[dict[str, Any]], ground: Surface, wet: np.ndarray, kee
                 counts["tanks"] += 1
                 continue
             green = f.get("use") == "greenhouse"
-            h = 3.4 if green else float(f.get("height") or 9.0)
-            walls, roof = ("greenhouse", "greenhouse") if green else ("facade", "roof")
-            bw, br = bm_for(walls), bm_for(roof)
-            top = base + 0.3 + h
             ring2 = ring if _area(ring) > 0 else ring[::-1]             # anticlockwise
-            for (x0, y0), (x1, y1) in zip(ring2, ring2[1:] + ring2[:1]):
-                vs = [bw.verts.new(v) for v in ((x0, y0, base), (x1, y1, base), (x1, y1, top), (x0, y0, top))]
+            if green:
+                h = 3.4
+                bw = br = bm_for("greenhouse")
+                top = base + 0.3 + h
+                for (x0, y0), (x1, y1) in zip(ring2, ring2[1:] + ring2[:1]):
+                    vs = [bw.verts.new(v) for v in ((x0, y0, base), (x1, y1, base), (x1, y1, top), (x0, y0, top))]
+                    try:
+                        bw.faces.new(vs)
+                    except ValueError:
+                        pass
                 try:
-                    bw.faces.new(vs)
+                    br.faces.new([br.verts.new((x, y, top)) for x, y in ring2])
+                except ValueError:
+                    pass
+                counts["greenhouses"] += 1
+                continue
+            # a house or block: rendered walls in one of the coast's colours, a floor every
+            # 3.2 m with window bays (materials 'facade_real'), a flat roof behind a parapet;
+            # two to five storeys where the map gives no height
+            area = abs(_area(ring2))
+            storeys = 2 + int(_hash(cx, cy, 5) * (4 if area > 120 else 2))
+            h = float(f.get("height") or storeys * 3.2)
+            if f.get("use") == "industrial" or area > 1500:
+                h = float(f.get("height") or 9.0)
+            top = base + 0.3 + h
+            bf = facades()
+            wall = WALLS[int(_hash(cx, cy, 6) * len(WALLS)) % len(WALLS)]
+            roofc = ROOFS[int(_hash(cx, cy, 7) * len(ROOFS)) % len(ROOFS)]
+            made = []
+            for (x0, y0), (x1, y1) in zip(ring2, ring2[1:] + ring2[:1]):
+                vs = [bf.verts.new(v) for v in ((x0, y0, base), (x1, y1, base), (x1, y1, top + 0.9), (x0, y0, top + 0.9))]
+                try:
+                    made.append(bf.faces.new(vs))
                 except ValueError:
                     pass
             try:
-                br.faces.new([br.verts.new((x, y, top)) for x, y in ring2])
+                made.append(bf.faces.new([bf.verts.new((x, y, top)) for x, y in ring2]))
             except ValueError:
                 pass
-            counts["greenhouses" if green else "buildings"] += 1
+            lw, lr, lb, lt = (bf.faces.layers.float_color["wall"], bf.faces.layers.float_color["roof"],
+                              bf.faces.layers.float["base"], bf.faces.layers.float["top"])
+            for fc in made:
+                fc[lw], fc[lr], fc[lb], fc[lt] = (*wall, 1.0), (*roofc, 1.0), base + 0.3, top
+            counts["buildings"] += 1
         elif kind == "road":
             if f.get("raised"):
                 lift = 0.15
@@ -312,6 +570,11 @@ def _area(ring) -> float:
     return 0.5 * sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]))
 
 
+def _scale(x, y, z):
+    from mathutils import Matrix
+    return Matrix.Diagonal((x, y, z, 1.0))
+
+
 def _translate(x, y, z):
     from mathutils import Matrix
     return Matrix.Translation((x, y, z))
@@ -319,24 +582,97 @@ def _translate(x, y, z):
 
 def build(manifest: dict[str, Any], folder: Path, sea: float, keep: tuple[float, float, float, float]) -> dict[str, Any]:
     """The modelled surroundings. ``keep`` is (x0, x1, y0, y1) of the works, left empty."""
-    z, wet, r = heights(manifest, folder, sea)
+    z, wet, r = heights(manifest, folder, sea, keep)
     ground = build_ground(z, wet, r, keep, sea)
     import bpy
     k0, k1, k2, k3 = keep
     cx, cy = (k0 + k1) / 2, (k2 + k3) / 2
     reach = max(k1 - k0, k3 - k2) * 2.5 + 150
-    # armour stone along the shore near the works, where the camera sees it as stone
-    # (only on slopes that come up out of the water onto land: not on shallows out in the sea)
-    stones = boulders([bpy.data.objects["land"]], 1, 0.3,
-                      near=lambda x, y, zc, top: math.hypot(x - cx, y - cy) < reach and sea - 0.8 < zc < sea + 5.0,
-                      name="shore_armour")
-    # the breakwater the works stand against: all of it beside the works is armour stone
-    def by_works(x, y, zc, top):
-        dx = max(k0 - x, x - k1, 0.0)
-        dy = max(k2 - y, y - k3, 0.0)
-        return math.hypot(dx, dy) < 30.0 and zc > sea - 0.8
-    stones += boulders([bpy.data.objects["land"]], None, 0.45, seed=5, near=by_works, size=(1.0, 2.3),
-                       name="breakwater_armour_shore")
+    stones = 0
     feats = json.loads((folder / manifest["osm"]["file"]).read_text()) if "osm" in manifest else []
     counts = build_osm(feats, ground, wet, keep, sea)
+    counts["trees"] = plant_trees(ground, wet, keep, sea)
     return {"radius": r, "sea_share": round(float(wet.mean()), 2), **counts, "shore_stones": stones, "ground": ground}
+
+
+def rock_mound(pts: list[tuple[float, float]], width: float, top: float, bed: float,
+               free: tuple[bool, bool] = (False, True), name: str = "breakwater") -> int:
+    """A rock breakwater as TritoMoor draws one: along the line ``pts`` a crest ``width`` wide
+    at ``top``, armour slopes of 1 in 1.5 each side down to ``bed``, in blocks of about 9 m of
+    two tones of stone under a lighter crest, and a round head at each free end (``free`` for
+    the first and last point); bends are rounded too. Returns the number of blocks."""
+    import bmesh
+    import bpy
+    w, run = width / 2, SLOPE * (top - bed)
+    top0 = top
+    bm = bmesh.new()
+    faces: list[tuple[list, int]] = []
+
+    def quad(a, b, c, d, m):
+        faces.append(([a, b, c, d], m))
+
+    def head(e, ux, uy, sd, half: bool = True):
+        nx, ny = -uy, ux
+        # a bend's round lies over both arms' ends: lift it clear of their crests, or Cycles
+        # shades the two coplanar faces black where they overlap
+        top = top0 if half else top0 + 0.03
+        steps = 12 if half else 24
+        span = math.pi if half else 2 * math.pi
+        for q in range(steps):
+            a0 = -math.pi / 2 + q * span / steps
+            a1 = a0 + span / steps
+            d0 = (sd * ux * math.cos(a0) + nx * math.sin(a0), sd * uy * math.cos(a0) + ny * math.sin(a0))
+            d1 = (sd * ux * math.cos(a1) + nx * math.sin(a1), sd * uy * math.cos(a1) + ny * math.sin(a1))
+            t0 = (e[0] + d0[0] * w, e[1] + d0[1] * w, top)
+            t1 = (e[0] + d1[0] * w, e[1] + d1[1] * w, top)
+            g0 = (e[0] + d0[0] * (w + run), e[1] + d0[1] * (w + run), bed)
+            g1 = (e[0] + d1[0] * (w + run), e[1] + d1[1] * (w + run), bed)
+            faces.append(([(e[0], e[1], top), t0, t1], 2))
+            quad(t0, g0, g1, t1, q % 2)
+
+    blocks = 0
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 0.01:
+            continue
+        ux, uy = dx / L, dy / L
+        nx, ny = -uy, ux
+        n = max(1, round(L / 9.0))
+        for k in range(n):
+            t0, t1 = k / n, (k + 1) / n
+            p0 = (a[0] + dx * t0, a[1] + dy * t0)
+            p1 = (a[0] + dx * t1, a[1] + dy * t1)
+
+            def c(p, sd, z, o):
+                return (p[0] + nx * sd * o, p[1] + ny * sd * o, z)
+            quad(c(p0, -1, top, w), c(p1, -1, top, w), c(p1, 1, top, w), c(p0, 1, top, w), 2)
+            quad(c(p0, 1, top, w), c(p1, 1, top, w), c(p1, 1, bed, w + run), c(p0, 1, bed, w + run), k % 2)
+            quad(c(p1, -1, top, w), c(p0, -1, top, w), c(p0, -1, bed, w + run), c(p1, -1, bed, w + run), (k + 1) % 2)
+            blocks += 1
+        if i == 0 and free[0]:
+            head(a, ux, uy, -1)
+        if i == len(pts) - 2 and free[1]:
+            head(b, ux, uy, 1)
+        if i < len(pts) - 2:
+            head(b, ux, uy, 1, half=False)            # a bend: round, so the two arms meet
+    for vs, m in faces:
+        try:
+            f = bm.faces.new([bm.verts.new(v) for v in vs])
+            f.material_index = m
+        except ValueError:
+            pass
+    # every face of a mound looks up (its crest) or out and up (its slopes)
+    for f in bm.faces:
+        f.normal_update()
+        if f.normal.z < 0:
+            f.normal_flip()
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for m in ("armour_a", "armour_b", "armour_top"):
+        me.materials.append(M.get(m))
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return blocks

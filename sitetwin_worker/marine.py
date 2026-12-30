@@ -22,6 +22,7 @@ and pumps that come along the jetty from the shore. So:
 from __future__ import annotations
 
 import math
+import os
 import random
 from pathlib import Path
 from typing import Any
@@ -116,7 +117,8 @@ def build_water(around: tuple[float, float, float, float], z: float, clear: bool
 
 def build_ground(ground: list[Element], keep: tuple[float, float, float, float]) -> list:
     """The model's ground after the works, cut to ``keep`` (beyond it Google's is the ground):
-    rock armour on the slopes, fill on the flat top."""
+    the breakwater as TritoMoor draws a rock mound, its slopes in blocks of two tones of armour
+    stone and its crest lighter."""
     import bmesh
     import bpy
     x0, y0, x1, y1 = keep
@@ -136,20 +138,32 @@ def build_ground(ground: list[Element], keep: tuple[float, float, float, float])
         if not bm.faces:
             bm.free()
             continue
+        # cut into blocks of about 9 m along and across, so its slopes read in two tones of stone
+        # as TritoMoor draws a rock mound
+        lo, hi = e.lo, e.hi
+        for axis, (a0, a1) in ((0, (lo[0], hi[0])), (1, (lo[1], hi[1]))):
+            k = math.floor(a0 / 9.0) + 1
+            while k * 9.0 < a1:
+                co = [0.0, 0.0, 0.0]
+                no = [0.0, 0.0, 0.0]
+                co[axis], no[axis] = k * 9.0, 1.0
+                geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
+                bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-4, plane_co=co, plane_no=no)
+                k += 1
         me = bpy.data.meshes.new("ground_" + e.guid)
         bm.to_mesh(me)
         bm.free()
-        me.materials.append(M.get("rock"))
-        me.materials.append(M.get("gravel"))
+        for m in ("armour_a", "armour_b", "armour_top"):
+            me.materials.append(M.get(m))
         for p in me.polygons:
-            p.material_index = 1 if (p.normal.z > 0.92 and p.center.z > 0.8) else 0
+            c = p.center
+            if abs(p.normal.z) > 0.92 and c.z > 0.8:
+                p.material_index = 2                        # the crest, lighter
+            else:
+                p.material_index = int((math.floor(c.x / 9.0) + math.floor(c.y / 9.0)) % 2)
         o = bpy.data.objects.new("ground_model", me)
         bpy.context.scene.collection.objects.link(o)
         out.append(o)
-    if out:
-        # the breakwater's slopes as armour stone, boulder by boulder (slot 0 is the rock)
-        from .surroundings import boulders
-        boulders(out, 0, 0.35, seed=11, size=(1.0, 2.2), name="breakwater_armour")
     return out
 
 
@@ -285,18 +299,55 @@ def land_line(built: list[Element], ground: list[Element], sea: float) -> tuple[
 
 def build_plant(elements: list[Element], tl: Timeline, line: tuple[float, float, int], objs: dict,
                 rng: random.Random, sea: float) -> list[L.Machine]:
-    """The crawler crane on the land side, travelling to each lift; the piling rig at the new
-    piles; the excavator breaking out the old deck; the pump and mixers at each pour; a work
-    boat at the pile repairs. Returns the machines' ways (for keeping people clear)."""
+    """All plant works from the land at the root and then from the new deck, never from the
+    breakwater: the structure is built end-on, bay by bay (see sequence.plan_staged), and for
+    each bay the plant stands behind it, on the bay finished before it (or the land at the root
+    for the first). The crawler crane lifts, breaks out and drives the new piles with a hammer on
+    its hook, from the deck's sea-side lane; the excavator, pump, mixer and flatbed keep to its
+    land-side lane. A work boat does the pile repairs from the water. Returns the machines' ways
+    (for keeping people clear)."""
+    import bpy
     by = {e.guid: e for e in elements}
-    lx, lz, side = line
     machines: list[L.Machine] = []
-    windows = plant_windows(tl)
     built = [e for e in elements if e.how != "ground"]
+    ground = [e for e in elements if e.how == "ground"]
+    lx, lz, side = line
+    out = -side
+    fp = footprint(built)
     y_lo, y_hi = float(min(e.lo[1] for e in built)), float(max(e.hi[1] for e in built))
+    deck = [e for e in built if e.how in ("cast", "lift") and e.hi[2] > sea + 1.0]
+    dx0 = float(min(e.lo[0] for e in deck)) if deck else fp[0]
+    dx1 = float(max(e.hi[0] for e in deck)) if deck else fp[2]
+    xm = (dx0 + dx1) / 2
+    sea_lane = (xm + 2.0, dx1 - 4.0) if out > 0 else (dx0 + 4.0, xm - 2.0)
+    land_x = (dx0 + xm) / 2 if out > 0 else (xm + dx1) / 2
+    land = bpy.data.objects.get("land")
 
-    def clamp_y(y: float) -> float:
-        return min(y_hi - 4.0, max(y_lo + 4.0, y))
+    def surface(x: float, y: float) -> float:
+        """What plant stands on there: the new deck's top, the model's ground, or the land."""
+        z = ground_level(ground, x, y, sea - 50.0)
+        for e in deck:
+            if e.lo[0] <= x <= e.hi[0] and e.lo[1] <= y <= e.hi[1]:
+                z = max(z, float(e.hi[2]))
+        if land is not None:
+            hit, loc, *_ = land.ray_cast((x, y, 200.0), (0.0, 0.0, -1.0))
+            if hit:
+                z = max(z, float(loc.z))
+        return z if z > sea - 49.0 else sea + 2.5
+
+    # the bays, from the steps' captions ("Bay i of N")
+    def bay(st) -> tuple[int, int]:
+        lab = st.storey
+        if lab.startswith("Bay "):
+            i, n = lab[4:].split(" \u00b7 ")[0].split(" of ")
+            return int(i) - 1, int(n)
+        return 0, 1
+
+    def stand(st) -> tuple[float, float]:
+        """The y range plant stands in for a step: the last 20 m before its bay."""
+        i, n = bay(st)
+        start = y_lo + (y_hi - y_lo) * i / n
+        return start - 22.0, start - 5.0
 
     def front(step, f: int) -> tuple[float, float, float] | None:
         """The element being worked on in a step at frame f: (x, y, top)."""
@@ -317,161 +368,111 @@ def build_plant(elements: list[Element], tl: Timeline, line: tuple[float, float,
         c = cur.centre
         return float(c[0]), float(c[1]), float(cur.hi[2])
 
-    # --- the crawler crane: travels along the land line to the lift, slews and luffs to it
+    def park(obj, st, x: float, y: float, hdg: float, kind: str, r: float):
+        z = surface(x, y)
+        keys = [(st.start, x, y, hdg, z), (st.end, x, y, hdg, z)]
+        S._visible(obj, st.start, st.end, tl.frames)
+        S._apply_keys(obj, keys)
+        machines.append(L.Machine(kind, r, keys))
+
+    # --- the crawler crane: in the sea-side lane behind the bay, slewing to each lift
     cr_steps = [st for st in tl.steps if "crawler_crane" in st.plant]
     if cr_steps:
         s, e = cr_steps[0].start, cr_steps[-1].end
-        cx = lx + side * 3.0                              # a little further onto the land
         real = E._asset("crawler_crane", 40.0)
-
-        def target(f: int, last):
-            st = next((t for t in cr_steps if t.start <= f < t.end), None)
-            tgt = front(st, f) if st is not None else None
-            return tgt if tgt is not None else (last or (cx - side * 20.0, clamp_y(y_lo + 10), lz + 3.0))
-
+        hammer = E._build("pile_hammer", [("cyl", "dark_metal", (0, 0, 0), (1.1, 1.1, 5.0), 0),
+                                           ("box", "drum_orange", (0, 0, 2.2), (1.4, 1.4, 0.6), 0)])
+        hammer.location = (0, 0, -500)
+        hammer.keyframe_insert("location", frame=0)
+        piling = [st for st in cr_steps if st.how == "drive"]
+        line_obj = E._build("crawler_line", [("cyl8", "dark_metal", (0, 0, -0.5), (0.04, 0.04, 1.0), 0)])
+        block = E._build("crawler_block", [("box", "drum_orange", (0, 0, -0.4), (0.6, 0.4, 0.8), 0),
+                                           ("cyl", "dark_metal", (0, 0, -1.0), (0.18, 0.18, 0.4), 0)])
         if real is not None:
-            # a real crane, whole: it stands on the land line where its boom tip is over the lift
             tip = _tip(real)
-            reach = max(8.0, tip[0])
-            line_obj = E._build("crawler_line", [("cyl8", "dark_metal", (0, 0, -0.5), (0.04, 0.04, 1.0), 0)])
-            block = E._build("crawler_block", [("box", "drum_orange", (0, 0, -0.4), (0.6, 0.4, 0.8), 0),
-                                               ("cyl", "dark_metal", (0, 0, -1.0), (0.18, 0.18, 0.4), 0)])
-            for o in (real, line_obj, block):
-                S._visible(o, s, e, tl.frames)
-            keys, prev_h, last = [], None, None
-            for f in range(s, e + 1, 3):
-                tgt = target(f, last)
-                last = tgt
-                dx = tgt[0] - cx
-                dy = math.sqrt(max(0.0, reach * reach - dx * dx))
-                by_ = clamp_y(tgt[1] - dy)
-                h = math.atan2(tgt[1] - by_, dx)
-                h = h if prev_h is None else L.unwrap(prev_h, h)
-                prev_h = h
-                keys.append((f, cx, by_, h, lz))
-                tx_, ty_ = cx + math.cos(h) * tip[0], by_ + math.sin(h) * tip[0]
-                tip_z = lz + tip[1]
-                hook_z = max(tgt[2] + 3.5, lz + 2.0)
-                block.location = (tx_, ty_, hook_z + 1.0)
-                block.keyframe_insert("location", frame=f)
-                line_obj.location = (tx_, ty_, tip_z)
-                line_obj.scale = (1, 1, max(1.0, tip_z - hook_z - 1.0))
-                line_obj.keyframe_insert("location", frame=f)
-                line_obj.keyframe_insert("scale", frame=f)
-            S._apply_keys(real, keys)
-            for o in (block, line_obj):
-                S._linear(o)
-            machines.append(L.Machine("crawler_crane", 5.0, keys))
+            reach, tip_h, parts = max(8.0, tip[0]), tip[1], None
+            body = real
         else:
             boom_len = 42.0
-            base, upper, boom, block, line_obj = crawler_crane(boom_len)
-            S._visible(base, s, e, tl.frames)
-            S._visible(block, s, e, tl.frames)
-            S._visible(line_obj, s, e, tl.frames)
-            keys, prev_h, last = [], None, None
-            for f in range(s, e + 1, 3):
-                tgt = target(f, last)
-                last = tgt
-                by_ = clamp_y(tgt[1] - 6.0)
-                keys.append((f, cx, by_, 0.0, lz))
-                dx, dy = tgt[0] - cx, tgt[1] - by_
-                h = math.atan2(dy, dx)
-                h = h if prev_h is None else L.unwrap(prev_h, h)
-                prev_h = h
+            base, upper, boom, _b, _l = crawler_crane(boom_len)
+            for o in (_b, _l):
+                bpy.data.objects.remove(o)
+            reach, tip_h, parts = boom_len * 0.8, 0.0, (upper, boom)
+            body = base
+        print(f"  crawler crane: reach {reach:.1f} m, from the root and the new deck")
+        for o in (body, line_obj, block):
+            S._visible(o, s, e, tl.frames)
+        keys, prev_h, last, pos = [], None, None, None
+        cur = cr_steps[0]
+        for f in range(s, e + 1, 3):
+            cur = next((t for t in cr_steps if t.start <= f < t.end), cur)
+            y0, y1 = stand(cur)
+            tgt = front(cur, f) if cur.start <= f < cur.end else None
+            tgt = tgt or last or (xm, y1 + 15.0, sea + 3.0)
+            last = tgt
+
+            def err(px, py):
+                d = math.hypot(tgt[0] - px, tgt[1] - py)
+                return abs(d - reach) if real is not None else max(0.0, d - reach)
+
+            ok = pos is not None and y0 <= pos[1] <= y1 and err(*pos) < 2.5
+            if not ok:
+                best = None
+                for px in np.linspace(sea_lane[0], sea_lane[1], 6):
+                    for py in np.arange(y0, y1 + 0.1, 2.0):
+                        sc = err(px, py) + 0.05 * (abs(py - pos[1]) + abs(px - pos[0]) if pos else 0.0)
+                        if best is None or sc < best[0]:
+                            best = (sc, float(px), float(py))
+                pos = (best[1], best[2])
+            cx, cy = pos
+            cz = surface(cx, cy)
+            dx, dy = tgt[0] - cx, tgt[1] - cy
+            h = math.atan2(dy, dx)
+            h = h if prev_h is None else L.unwrap(prev_h, h)
+            prev_h = h
+            if parts is None:
+                keys.append((f, cx, cy, h, cz))
+                r = reach
+                tip_z = cz + tip_h
+            else:
+                keys.append((f, cx, cy, 0.0, cz))
+                upper, boom = parts
                 r = min(boom_len * 0.92, max(14.0, math.hypot(dx, dy)))
-                foot = 1.4 + 2.4
                 luff = math.acos(min(1.0, (r - 1.8) / boom_len))
                 upper.rotation_euler = (0, 0, h)
                 upper.keyframe_insert("rotation_euler", frame=f)
                 boom.rotation_euler = (0, -luff, 0)
                 boom.keyframe_insert("rotation_euler", frame=f)
-                tip_z = lz + foot + math.sin(luff) * boom_len
-                hx, hy = cx + math.cos(h) * r, by_ + math.sin(h) * r
-                hook_z = max(tgt[2] + 3.5, lz + 2.0)
-                block.location = (hx, hy, hook_z + 1.0)
-                block.keyframe_insert("location", frame=f)
-                line_obj.location = (hx, hy, tip_z)
-                line_obj.scale = (1, 1, max(1.0, tip_z - hook_z - 1.0))
-                line_obj.keyframe_insert("location", frame=f)
-                line_obj.keyframe_insert("scale", frame=f)
-            S._apply_keys(base, keys)
-            for o in (upper, boom, block, line_obj):
-                S._linear(o)
-            machines.append(L.Machine("crawler_crane", 5.0, keys))
+                tip_z = cz + 3.8 + math.sin(luff) * boom_len
+            hx, hy = cx + math.cos(h) * r, cy + math.sin(h) * r
+            drive_now = any(p.start <= f < p.end for p in piling)
+            hook_z = max(tgt[2] + (6.5 if drive_now else 3.5), cz + 2.0)
+            block.location = (hx, hy, hook_z + 1.0)
+            block.keyframe_insert("location", frame=f)
+            hammer.location = (hx, hy, hook_z - 2.0 if drive_now else -500)
+            hammer.keyframe_insert("location", frame=f)
+            line_obj.location = (hx, hy, tip_z)
+            line_obj.scale = (1, 1, max(1.0, tip_z - hook_z - 1.0))
+            line_obj.keyframe_insert("location", frame=f)
+            line_obj.keyframe_insert("scale", frame=f)
+        S._apply_keys(body, keys)
+        for o in (block, line_obj, hammer) + (tuple(parts) if parts else ()):
+            S._linear(o)
+        S._constant_jumps(hammer)
+        machines.append(L.Machine("crawler_crane", 5.0, keys))
 
-    # --- piling rig at each new pile, from the land side
+    # --- the land-side lane: the excavator at the bay's edge, the pump with a mixer behind it,
+    # the flatbed further back with the precast
     for st in tl.steps:
-        if "piling_rig" not in st.plant:
-            continue
-        rig = E.piling_rig()
-        S._visible(rig, st.start, st.end, tl.frames)
-        stops, times = [], []
-        for g in st.guids:
-            if g not in tl.appear:
-                continue
-            a, _, _ = tl.appear[g]
-            c = by[g].centre
-            t = max(st.start, a - 2)
-            if times and t <= times[-1] + 2:
-                continue
-            stops.append((float(c[0]) + side * 2.6, float(c[1])))
-            times.append(t)
-        if stops:
-            keys = L.drive(stops, times, lz, heading0=math.pi if side > 0 else 0.0)
-            keys = [(st.start, *keys[0][1:])] + [k for k in keys if k[0] > st.start] + [(st.end, *keys[-1][1:])]
-            S._apply_keys(rig, keys)
-            machines.append(L.Machine("piling_rig", 4.0, keys))
-
-    # --- excavator (breaking out, placing fill), on the land side, following the front
-    for st in tl.steps:
-        if "excavator" not in st.plant:
-            continue
-        ex = E.excavator()
-        S._visible(ex, st.start, st.end, tl.frames)
-        keys = []
-        for f in range(st.start, st.end + 1, 6):
-            tgt = front(st, f)
-            y = clamp_y(tgt[1] if tgt else y_lo + 6)
-            keys.append((f, lx + side * 1.5, y, math.pi if side > 0 else 0.0, lz))
-        S._apply_keys(ex, keys)
-        machines.append(L.Machine("excavator", 3.5, keys))
-
-    # --- pump beside each pour on the land side, a mixer behind it, both following the front
-    for st in tl.steps:
-        if "concrete_pump" not in st.plant:
-            continue
-        pump = E.concrete_pump()
-        mixer = E.mixer_truck()
-        S._visible(pump, st.start, st.end, tl.frames)
-        S._visible(mixer, st.start, st.end, tl.frames)
-        pk, mk = [], []
-        last = None
-        for f in range(st.start, st.end + 1, 8):
-            tgt = front(st, f)
-            y = clamp_y((tgt[1] if tgt else y_lo + 10) - 4.0)
-            if last is not None and abs(y - last) < 12.0:   # it moves on in hops, not continuously
-                y = last
-            last = y
-            hdg = math.pi / 2
-            pk.append((f, lx + side * 4.0, y, hdg, lz))
-            mk.append((f, lx + side * 4.0, y - 11.0, hdg, lz))
-        S._apply_keys(pump, pk)
-        S._apply_keys(mixer, mk)
-        machines += [L.Machine("concrete_pump", 6.0, pk), L.Machine("mixer_truck", 5.0, mk)]
-
-    # --- flatbed bringing precast units and taking broken-out pieces away
-    for st in tl.steps:
-        if "flatbed_truck" not in st.plant:
-            continue
-        tr = E.flatbed_truck()
-        S._visible(tr, st.start, st.end, tl.frames)
-        keys = []
-        for f in range(st.start, st.end + 1, 10):
-            tgt = front(st, f)
-            y = clamp_y((tgt[1] if tgt else y_lo + 10) - 16.0)
-            keys.append((f, lx + side * 3.0, y, math.pi / 2, lz))
-        S._apply_keys(tr, keys)
-        machines.append(L.Machine("flatbed_truck", 7.0, keys))
+        y0, y1 = stand(st)
+        if "excavator" in st.plant:
+            park(E.excavator(), st, land_x, y1, math.pi / 2, "excavator", 3.5)
+        if "concrete_pump" in st.plant:
+            park(E.concrete_pump(), st, land_x, y1 - 1.0, math.pi / 2, "concrete_pump", 6.0)
+            park(E.mixer_truck(), st, land_x, y1 - 12.0, math.pi / 2, "mixer_truck", 5.0)
+        if "flatbed_truck" in st.plant:
+            yb = y1 - 9.0 if "excavator" in st.plant else y1 - 4.0
+            park(E.flatbed_truck(), st, land_x, yb, math.pi / 2, "flatbed_truck", 7.0)
 
     # --- work boat at the pile repairs, on the open side of the deck
     for st in tl.steps:
@@ -480,12 +481,12 @@ def build_plant(elements: list[Element], tl: Timeline, line: tuple[float, float,
         boat = workboat()
         S._visible(boat, st.start, st.end, tl.frames)
         xs = [float(by[g].centre[0]) for g in st.guids]
-        bx = (max(xs) + 6.0) if side < 0 else (min(xs) - 6.0)
+        wx = (max(xs) + 6.0) if out > 0 else (min(xs) - 6.0)
         keys = []
         for f in range(st.start, st.end + 1, 8):
             tgt = front(st, f)
-            y = clamp_y(tgt[1] if tgt else y_lo + 10)
-            keys.append((f, bx, y, math.pi / 2, sea - 0.4))
+            y = min(y_hi - 4.0, max(y_lo + 4.0, tgt[1] if tgt else y_lo + 10))
+            keys.append((f, wx, y, math.pi / 2, sea - 0.4))
         S._apply_keys(boat, keys)
     return machines
 
@@ -511,7 +512,7 @@ def _tip(root) -> tuple[float, float]:
 def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float, int],
                 machines: list[L.Machine], rng: random.Random) -> list:
     """Each stage's crew where its work is: on what is already built round the element being
-    worked on (never on the water), or on the land side beside it, clear of the machines."""
+    worked on (never on the water, never on the breakwater), clear of the machines."""
     by = {e.guid: e for e in elements}
     lx, lz, side = line
     pool = max((st.crew for st in tl.steps), default=0)
@@ -544,20 +545,23 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
                     work = by[g]
             cy = float(work.centre[1]) if work is not None else float(np.mean([by[g].centre[1] for g in st.guids]))
             # surfaces to stand on near the work: built tops within 10 m of it, then the land
-            tops = [e for e in flat if abs(float(e.centre[1]) - cy) < 10.0 and standing(e.guid, f0) and standing(e.guid, f1)
-                    and not (work is not None and e.guid == work.guid)]
+            ok = [e for e in flat if standing(e.guid, f0) and standing(e.guid, f1)
+                  and not (work is not None and e.guid == work.guid)]
+            tops = [e for e in ok if abs(float(e.centre[1]) - cy) < 10.0]
+            if not tops:                                    # nothing near yet: the nearest built
+                tops = sorted(ok, key=lambda e: abs(float(e.centre[1]) - cy))[:6]
             spots = []
             for k in range(len(people)):
                 if k >= st.crew:
                     break
                 for _ in range(20):
-                    if tops and rng.random() < 0.75:
-                        e = rng.choice(tops)
-                        x = rng.uniform(float(e.lo[0]) + 0.4, float(e.hi[0]) - 0.4)
-                        y = rng.uniform(float(e.lo[1]) + 0.4, float(e.hi[1]) - 0.4)
-                        p = (x, y, float(e.hi[2]))
-                    else:
-                        p = (lx + side * rng.uniform(-1.0, 4.0), cy + rng.uniform(-8, 8), lz)
+                    # never on the breakwater: only on what is built (the plant is on barges)
+                    if not tops:
+                        break
+                    e = rng.choice(tops)
+                    x = rng.uniform(float(e.lo[0]) + 0.4, float(e.hi[0]) - 0.4)
+                    y = rng.uniform(float(e.lo[1]) + 0.4, float(e.hi[1]) - 0.4)
+                    p = (x, y, float(e.hi[2]))
                     if L.clear_spot(p, f0, f1, machines, gap=2.0) and all(math.dist(p[:2], q[:2]) > 1.0 for q in spots):
                         spots.append(p)
                         break
@@ -606,6 +610,10 @@ def build_camera(fp, top: float, tl: Timeline, side: int, sea: float):
     return cam
 
 
+#: the crest width of the breakwater the works lie against (TritoMoor's default is 12 m)
+BW_WIDTH = 10.0
+
+
 # ---- the whole scene --------------------------------------------------------------------------
 
 def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dict[str, Any],
@@ -628,8 +636,26 @@ def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dic
     around = None
     if manifest.get("modelled"):
         from . import surroundings
-        around = surroundings.build(manifest, env_folder, sea, (keep_out[0], keep_out[2], keep_out[1], keep_out[3]))
+        # the breakwater beside the deck is the land the photograph shows there, drawn as a rock
+        # mound (surroundings.heights); the model's own ground (the sea bed and slopes under the
+        # deck, mostly under water) is kept only inside the works
+        # the land runs right up to the deck's edges (under them), so no gap shows between them
+        # (on the land side only: the model's ground lies there)
+        west = bool(ground) and float(np.mean([e.centre[0] for e in ground])) < (fp[0] + fp[2]) / 2
+        tuck = (fp[0] + 2.0, fp[2]) if west else (fp[0], fp[2] - 2.0)
+        around = surroundings.build(manifest, env_folder, sea, (tuck[0], tuck[1], fp[1], fp[3]))
         around.pop("ground", None)
+        # the breakwater the works lie against, as TritoMoor draws it: a rock mound along the
+        # deck's land side from the shore, turning round the deck's head and ending in a round
+        # head off the corner of the berth face
+        bx = fp[0] - (BW_WIDTH / 2 + 1.0) if west else fp[2] + (BW_WIDTH / 2 + 1.0)
+        yh = fp[3] + BW_WIDTH / 2 + 2.0
+        xe = fp[2] - 8.0 if west else fp[0] + 8.0
+        around["breakwater_blocks"] = surroundings.rock_mound(
+            [(bx, fp[1] - 15.0), (bx, yh), (xe, yh)], BW_WIDTH, sea + surroundings.BREAKWATER_CREST,
+            sea - surroundings.BED, free=(False, True))
+        reach_ = BW_WIDTH / 2 + 1.5 * (surroundings.BREAKWATER_CREST + surroundings.BED)
+        around["breakwater_box"] = (min(bx, xe) - reach_, fp[1], max(bx, xe) + reach_, yh + reach_)
         print("  modelled surroundings:", around)
     elif has_google:
         # the shore's own streets stay as Google has them: nothing is rebuilt near a site at sea
@@ -662,15 +688,21 @@ def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dic
     people = build_crews(elements, tl, line, machines, rng)
     clashes = S.check_clearance(people, machines, tl.frames)
     if around is not None:
-        # one steady morning light: the camera looks back south to the shore, and the sun of
+        # one steady late-morning light (SITETWIN_MARINE_HOUR, solar time): the camera looks back
+        # south to the shore; at nine the sun was so low the land sat in blue sky-shade; the sun of
         # midday (south) would shine straight into it off the water; at nine it comes from the
         # east-south-east, from the side, and the light no longer swings through the film
         import datetime as _dt
-        when = (opts.when or _dt.datetime.now()).replace(hour=9, minute=0)
+        when = (opts.when or _dt.datetime.now()).replace(hour=int(opts.hour or os.environ.get("SITETWIN_MARINE_HOUR", "11")), minute=0)
         elev, az = S.build_light(manifest["lat"], manifest["lon"], when, 0, opts.fps)
     else:
         elev, az = S.build_light(manifest["lat"], manifest["lon"], opts.when, tl.frames, opts.fps)
-    build_camera(fp, top, tl, line[2], sea)
+    # the camera takes in the breakwater too, round head and all
+    view = fp
+    if around is not None and around.get("breakwater_box"):
+        b = around["breakwater_box"]
+        view = (min(fp[0], b[0]), min(fp[1], b[1]), max(fp[2], b[2]), max(fp[3], b[3]))
+    build_camera(view, top, tl, line[2], sea)
     S._all_constant_hides()
     S.configure_render(opts, tl.frames, out_dir)
     return {"setting": "marine", "clashes_removed": clashes, "google": got is not None, "modelled": around, "land_line": line,

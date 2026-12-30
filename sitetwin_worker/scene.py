@@ -34,6 +34,7 @@ class Options:
     fps: int = 30
     when: dt.datetime | None = None       # local solar time of the shoot; default today 10:30
     site_margin: float = 12.0
+    hour: int | None = None               # marine works: the hour of the one steady light (solar time)
     camera_turn: float = 0.0              # degrees the camera travels round the site (0: held still,
                                           # as a real time-lapse camera is, so nothing seems to turn)
 

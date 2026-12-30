@@ -53,7 +53,8 @@ QUALITIES = ("preview", "draft", "final", "4k")
 LATER_COLUMNS = {
     "jobs": [("stage", "TEXT"), ("frames_done", "INTEGER"), ("frames_total", "INTEGER"),
              ("gpus", "INTEGER"), ("updated", "REAL"), ("cost", "REAL"), ("preview", "TEXT"),
-             ("kind", "TEXT")],             # 'film' (NULL in older rows) or 'survey'
+             ("kind", "TEXT"),              # 'film' (NULL in older rows) or 'survey'
+             ("options", "TEXT")],          # the film options chosen on the page (JSON)
     # the project's drone survey: what was sent, how far it is (queued, running, ready, failed),
     # what the worker said, survey.json once made, and where the person placed it
     "projects": [("survey_name", "TEXT"), ("survey_state", "TEXT"), ("survey_message", "TEXT"),
@@ -62,6 +63,38 @@ LATER_COLUMNS = {
 #: What a survey's placement may hold, with its limits.
 PLACE_FIELDS = {"east": (-5000.0, 5000.0), "north": (-5000.0, 5000.0), "up": (-500.0, 500.0),
                 "turn": (-360.0, 360.0), "width": (0.0, 20000.0), "scale": (0.01, 100.0)}
+#: The film options a person can choose on the page: surroundings, the opening from space, the
+#: bay length of marine works (built end-on from the root) and the hour of their one steady light.
+SURROUNDINGS = ("model", "google")
+NUMBER_OPTIONS = {"bays": (0.0, 200.0, float), "hour": (6, 18, int)}
+
+
+def clean_film_options(raw: Any) -> dict[str, Any]:
+    """Film options (a dict, or its JSON), checked: unknown or out-of-range values are dropped,
+    so an old job or a hand-made request falls back to the defaults."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {}
+    if raw.get("surroundings") in SURROUNDINGS:
+        out["surroundings"] = raw["surroundings"]
+    if raw.get("fly_in") not in (None, ""):
+        out["fly_in"] = str(raw["fly_in"]).lower() in ("1", "true", "yes", "on")
+    for key, (lo, hi, kind) in NUMBER_OPTIONS.items():
+        if raw.get(key) in (None, ""):
+            continue
+        try:
+            v = kind(float(raw[key]))
+        except (TypeError, ValueError):
+            continue
+        if lo <= v <= hi:
+            out[key] = v
+    return out
+
+
 #: What a render goes through, in order, as the worker reports it.
 JOB_STAGES = ("queued", "starting", "surroundings", "scene", "frames", "joining", "uploading", "done")
 #: A job a worker took and has not reported on for this long is offered again.
@@ -165,7 +198,8 @@ class Store:
 
     # ---- render jobs ----------------------------------------------------------------
 
-    def queue_render(self, owner: str, pid: int, quality: str = "draft", seconds: float = 90) -> dict[str, Any]:
+    def queue_render(self, owner: str, pid: int, quality: str = "draft", seconds: float = 150,
+                     options: dict[str, Any] | None = None) -> dict[str, Any]:
         project = self.project(owner, pid)
         if not project["model_name"]:
             raise StoreError(400, "Upload the IFC model first.")
@@ -183,8 +217,9 @@ class Store:
                 raise StoreError(409, "A video of this project is already being made.")
             if project.get("survey_state") in ("queued", "running"):
                 raise StoreError(409, "The drone survey is still being made: the film waits for it.")
-            cur = db.execute("INSERT INTO jobs (project_id, owner, quality, seconds, status, stage, created, kind) "
-                             "VALUES (?,?,?,?,'queued','queued',?,'film')", (pid, owner, quality, seconds, time.time()))
+            cur = db.execute("INSERT INTO jobs (project_id, owner, quality, seconds, status, stage, created, kind, options) "
+                             "VALUES (?,?,?,?,'queued','queued',?,'film',?)",
+                             (pid, owner, quality, seconds, time.time(), json.dumps(clean_film_options(options))))
             jid = cur.lastrowid
         return self.job(jid)
 
