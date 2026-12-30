@@ -647,8 +647,12 @@ def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: flo
                         if hit and (loc - eye).length < d * 0.85 and loc.z > cz + 2.5:
                             blocked += 1
                 score = n_seen * 10 - blocked * 8
+                if os.environ.get("SITETWIN_DEBUG_CUTS"):
+                    print(f"  cut {f}: {len(here)} steady, spot {ac:.0f}/{al:.0f}: seen {n_seen}, blocked {blocked}")
                 if n_seen >= 2 and blocked <= 1 and (best is None or score > best[0]):
                     best = (score, eye, target)
+        if os.environ.get("SITETWIN_DEBUG_CUTS") and len(here) < 2:
+            print(f"  cut {f}: {len(names)} on site through it, {len(here)} together")
         if best:
             cam_data = bpy.data.cameras.new(f"closeup_{f}")
             cam_data.lens = 35
@@ -758,7 +762,7 @@ def build_crews(elements: list[Element], tl: Timeline, line: tuple[float, float,
                 # a person stays where they stand while that place is still by the work and
                 # clear of the machines: people who jump about every half second read as a flicker
                 was = kept.get(k)
-                if was is not None and any(e.guid == was[1] for e in tops) \
+                if was is not None and abs(was[0][1] - cy) < 25.0 and any(e.guid == was[1] for e in ok) \
                         and L.clear_spot(was[0], f0, f1, machines, gap=2.0) \
                         and all(math.dist(was[0][:2], q[:2]) > 1.0 for q in spots):
                     spots.append(was[0])
