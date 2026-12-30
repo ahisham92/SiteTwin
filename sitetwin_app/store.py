@@ -101,7 +101,7 @@ SURROUNDINGS = ("model", "google")
 CAPTIONS = ("full", "light", "credits")
 NUMBER_OPTIONS = {"bays": (0.0, 200.0, float), "hour": (6, 18, int), "camera": (0.0, 360.0, float),
                   "crews": (0.0, 2.0, float)}
-FILM_OPTION_KEYS = ("surroundings", "fly_in", "bays", "hour", "camera", "crews", "start", "captions", "title")
+FILM_OPTION_KEYS = ("surroundings", "fly_in", "bays", "hour", "camera", "crews", "start", "captions", "title", "closeups")
 
 
 def clean_film_options(raw: Any) -> dict[str, Any]:
@@ -119,6 +119,8 @@ def clean_film_options(raw: Any) -> dict[str, Any]:
         out["surroundings"] = raw["surroundings"]
     if raw.get("captions") in CAPTIONS:
         out["captions"] = raw["captions"]
+    if raw.get("closeups") not in (None, ""):
+        out["closeups"] = str(raw["closeups"]).lower() in ("1", "true", "yes", "on")
     if raw.get("fly_in") not in (None, ""):
         out["fly_in"] = str(raw["fly_in"]).lower() in ("1", "true", "yes", "on")
     for key, (lo, hi, kind) in NUMBER_OPTIONS.items():

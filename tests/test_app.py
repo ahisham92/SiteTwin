@@ -194,9 +194,9 @@ def test_film_options_are_kept_with_the_job_and_checked(app, monkeypatch):
     page = c.get(f"/projects/{pid}").get_data(as_text=True)
     assert 'name="surroundings"' in page and "Quick look in the browser" in page
     c.post(f"/projects/{pid}/render", data={"engine": "gpu", "quality": "draft", "seconds": "150", "surroundings": "model",
-                                             "fly_in": "no", "bays": "40", "hour": "99"})
+                                             "fly_in": "no", "bays": "40", "hour": "99", "closeups": "no"})
     job = app.test_client().post("/api/worker/next", headers={"Authorization": "Bearer t"}).json["job"]
-    assert clean_film_options(job["options"]) == {"surroundings": "model", "fly_in": False, "bays": 40.0}
+    assert clean_film_options(job["options"]) == {"surroundings": "model", "fly_in": False, "bays": 40.0, "closeups": False}
     assert "modelled surroundings" in c.get(f"/api/projects/{pid}").json["job"]["options_word"]
     assert clean_film_options("not json") == {} and clean_film_options({"surroundings": "lava"}) == {}
 

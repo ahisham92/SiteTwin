@@ -82,6 +82,8 @@ def options_word(raw: Any) -> str:
     bits = []
     if o.get("surroundings"):
         bits.append("modelled surroundings" if o["surroundings"] == "model" else "Google 3D surroundings")
+    if o.get("closeups") is False:
+        bits.append("no close-ups")
     if o.get("fly_in") is False:
         bits.append("no opening from space")
     if o.get("bays") is not None:

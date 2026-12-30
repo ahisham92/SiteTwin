@@ -569,6 +569,46 @@ def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, 
     return made
 
 
+def build_closeups(people: list, tl: Timeline, side: int, sea: float, every: float = 12.0,
+                   hold: float = 3.0, fps: int = 24) -> list[tuple[int, int, str]]:
+    """Close-ups of the crew at work: every ``every`` seconds of film, ``hold`` seconds from a
+    still camera (it never moves: a camera that travels made the site seem to turn) standing off
+    the water side of where the crew is then, about 30 m away and 12 m up, looking down at them,
+    so people, their gear and the plant beside them read. Returns the cuts (first frame, last
+    frame, camera name); the wide camera has the rest."""
+    import bpy
+    sc = bpy.context.scene
+    cuts: list[tuple[int, int, str]] = []
+    period, length = int(every * fps), int(hold * fps)
+    f = period
+    while f + length < tl.frames - fps:
+        mid = f + length // 2
+        sc.frame_set(mid)
+        here = [w.matrix_world.translation.copy() for w in people if w.matrix_world.translation.z > -100]
+        if len(here) >= 2:
+            cx = sum(v.x for v in here) / len(here)
+            cy = sum(v.y for v in here) / len(here)
+            cz = sum(v.z for v in here) / len(here)
+            cam_data = bpy.data.cameras.new(f"closeup_{f}")
+            cam_data.lens = 35
+            cam_data.clip_end = 20000
+            cam = bpy.data.objects.new(f"closeup_{f}", cam_data)
+            sc.collection.objects.link(cam)
+            out = -side                                     # the water side
+            cam.location = (cx + out * 24.0, cy + 16.0, max(cz, sea) + 12.0)
+            target = bpy.data.objects.new(f"closeup_target_{f}", None)
+            sc.collection.objects.link(target)
+            target.location = (cx, cy, cz + 1.0)
+            c = cam.constraints.new("TRACK_TO")
+            c.target = target
+            c.track_axis = "TRACK_NEGATIVE_Z"
+            c.up_axis = "UP_Y"
+            cuts.append((f, f + length - 1, cam.name))
+        f += period
+    sc.frame_set(1)
+    return cuts
+
+
 def _tip(root) -> tuple[float, float]:
     """A real crane model's boom tip, as (forward distance, height) from its origin: the
     furthest-forward point of its top fifth."""
@@ -791,8 +831,17 @@ def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dic
     if around is not None and around.get("breakwater_box"):
         b = around["breakwater_box"]
         view = (min(fp[0], b[0]), min(fp[1], b[1]), max(fp[2], b[2]), max(fp[3], b[3]))
-    build_camera(view, top, tl, line[2], sea)
+    wide = build_camera(view, top, tl, line[2], sea)
+    cuts = build_closeups(people, tl, line[2], sea, fps=opts.fps) if opts.closeups and people else []
+    if cuts:
+        # Blender's own camera switching: a marker at each cut binds the camera from there on
+        for a, b, name in cuts:
+            m = bpy.context.scene.timeline_markers.new(f"close {a}", frame=a)
+            m.camera = bpy.data.objects[name]
+            back = bpy.context.scene.timeline_markers.new(f"wide {b + 1}", frame=b + 1)
+            back.camera = wide
     S._all_constant_hides()
     S.configure_render(opts, tl.frames, out_dir)
     return {"setting": "marine", "clashes_removed": clashes, "google": got is not None, "modelled": around, "land_line": line,
-            "sun": [round(elev, 1), round(az, 1)], "top": top, "footprint": fp}
+            "sun": [round(elev, 1), round(az, 1)], "top": top, "footprint": fp,
+            "cuts": cuts}
