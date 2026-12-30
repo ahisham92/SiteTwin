@@ -518,8 +518,10 @@ def build_traffic(fp, line: tuple[float, float, int], tl: Timeline, sea: float, 
     land to the root of the works and go back. Boats keep well off the structure; lorries stay
     on the land, off the deck, so they never meet the crews."""
     x0, y0, x1, y1 = fp
-    out = -line[2]
-    edge = x1 if out > 0 else x0
+    # out on the open water beyond the breakwater, in the middle distance: on the berth-face side
+    # they passed right under the camera and behind the captions
+    out = line[2]
+    edge = (x1 if out > 0 else x0) + out * 40.0
     frames = tl.frames
     made: list[L.Machine] = []
     near = y0 + 0.45 * (y1 - y0)                         # off the berth face, away from the root's shore
@@ -672,7 +674,7 @@ def build_camera(fp, top: float, tl: Timeline, side: int, sea: float):
     bpy.context.scene.collection.objects.link(target)
     target.location = (cx, cy - length * 0.25, sea + 1.0)
     cam_data = bpy.data.cameras.new("camera")
-    cam_data.lens = 36                                      # close enough that the crews and lorries read
+    cam_data.lens = 33                                      # close enough that the crews and lorries read
     cam_data.clip_end = 20000
     cam = bpy.data.objects.new("camera", cam_data)
     bpy.context.scene.collection.objects.link(cam)

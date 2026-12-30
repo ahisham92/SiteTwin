@@ -502,7 +502,7 @@ def get(name: str):
     if name in _cache:
         return _cache[name]
     role = {"concrete_fresh": "concrete", "asphalt_road": "asphalt"}.get(name, name)
-    tint = {"concrete_fresh": (0.85, 0.85, 0.85), "concrete": (0.74, 0.73, 0.71), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
+    tint = {"concrete_fresh": (0.72, 0.72, 0.71), "concrete": (0.70, 0.69, 0.67), "asphalt_road": (0.45, 0.45, 0.47)}.get(name)
     if role in TEXTURES:
         try:
             m = _textured(name, TEXTURES[role], TEXTURE_SIZE.get(name, 3.0), tint)
