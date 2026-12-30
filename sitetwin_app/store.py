@@ -41,6 +41,23 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished    REAL,
     video       TEXT
 );
+CREATE TABLE IF NOT EXISTS devices (    -- PCs of people's own that make their free films (Sketch ProMax in Revit)
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner       TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    token_hash  TEXT NOT NULL UNIQUE,
+    created     REAL NOT NULL,
+    seen        REAL
+);
+CREATE TABLE IF NOT EXISTS pair_codes (  -- one-time codes that connect a PC, copied from the Film tab
+    code        TEXT PRIMARY KEY,
+    owner       TEXT NOT NULL,
+    created     REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (    -- the site's own settings: the model and map keys the PCs need
+    name        TEXT PRIMARY KEY,
+    value       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS seen (
     name        TEXT PRIMARY KEY,  -- 'worker': the last time a render machine asked for work
     at          REAL NOT NULL,
@@ -329,14 +346,15 @@ class Store:
             return "COALESCE(kind,'film')='film' AND engine='free'"
         return "(kind='survey' OR COALESCE(engine,'gpu')='gpu')"
 
-    def waiting(self, engine: str = "gpu") -> int:
+    def waiting(self, engine: str = "gpu", owner: str | None = None) -> int:
         """How many jobs for this kind of machine wait (or were dropped by a quiet worker)."""
+        mine, args = ("AND owner=?", (owner,)) if owner else ("", ())
         with self._db() as db:
-            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE ({self._which(engine)}) AND (status='queued' OR "
+            return db.execute(f"SELECT COUNT(*) FROM jobs WHERE ({self._which(engine)}) {mine} AND (status='queued' OR "
                               "(status='running' AND COALESCE(updated, started) < ?))",
-                              (time.time() - STALE_SECONDS,)).fetchone()[0]
+                              (*args, time.time() - STALE_SECONDS)).fetchone()[0]
 
-    def claim(self, worker: str, engine: str = "gpu") -> dict[str, Any] | None:
+    def claim(self, worker: str, engine: str = "gpu", owner: str | None = None) -> dict[str, Any] | None:
         """The oldest waiting job (or one whose worker went quiet), now running for this worker.
         ``engine='free'``: only films for GitHub's free runners; otherwise (the paid cloud machine)
         drone surveys and the films asked for on GPUs."""
@@ -345,8 +363,9 @@ class Store:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                f"SELECT * FROM jobs WHERE ({which}) AND (status='queued' OR (status='running' AND "
-                "COALESCE(updated, started) < ?)) ORDER BY id LIMIT 1", (now - STALE_SECONDS,)).fetchone()
+                f"SELECT * FROM jobs WHERE ({which}) {'AND owner=?' if owner else ''} AND (status='queued' OR "
+                "(status='running' AND COALESCE(updated, started) < ?)) ORDER BY id LIMIT 1",
+                (*((owner,) if owner else ()), now - STALE_SECONDS)).fetchone()
             if row is None:
                 return None
             db.execute("UPDATE jobs SET status='running', worker=?, started=?, updated=?, percent=0, message=?, "
@@ -398,6 +417,69 @@ class Store:
         if job["status"] not in ("queued", "running"):
             raise StoreError(409, "That video is not being made.")
         return self.finish(jid, None, "Stopped by you.")
+
+    # ---- PCs that make free films ---------------------------------------------------------
+
+    PAIR_SECONDS = 30 * 60
+
+    def pair_code(self, owner: str) -> str:
+        """A one-time code to connect a PC of this person's (valid half an hour)."""
+        import secrets
+        code = secrets.token_urlsafe(9)
+        with self._db() as db:
+            db.execute("DELETE FROM pair_codes WHERE created < ?", (time.time() - self.PAIR_SECONDS,))
+            db.execute("INSERT INTO pair_codes (code, owner, created) VALUES (?,?,?)", (code, owner, time.time()))
+        return code
+
+    def pair(self, code: str, name: str) -> str:
+        """Use a code: the PC gets its own token (shown once), for its owner's free films only."""
+        import hashlib
+        import secrets
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM pair_codes WHERE code=? AND created >= ?",
+                             (str(code), time.time() - self.PAIR_SECONDS)).fetchone()
+            if row is None:
+                raise StoreError(404, "That connect code is not valid any more: copy a new one from the Film tab.")
+            db.execute("DELETE FROM pair_codes WHERE code=?", (code,))
+            token = "pc_" + secrets.token_urlsafe(32)
+            db.execute("INSERT INTO devices (owner, name, token_hash, created) VALUES (?,?,?,?)",
+                       (row["owner"], (" ".join(str(name).split()) or "PC")[:60],
+                        hashlib.sha256(token.encode()).hexdigest(), time.time()))
+        return token
+
+    def device(self, token: str) -> dict[str, Any] | None:
+        """The PC this token belongs to (and it is seen now), or None."""
+        import hashlib
+        if not token.startswith("pc_"):
+            return None
+        h = hashlib.sha256(token.encode()).hexdigest()
+        with self._db() as db:
+            row = db.execute("SELECT * FROM devices WHERE token_hash=?", (h,)).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE devices SET seen=? WHERE id=?", (time.time(), row["id"]))
+        return dict(row)
+
+    def devices(self, owner: str) -> list[dict[str, Any]]:
+        with self._db() as db:
+            rows = db.execute("SELECT id, name, created, seen FROM devices WHERE owner=? ORDER BY COALESCE(seen, created) DESC",
+                              (owner,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def forget_device(self, owner: str, did: int) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM devices WHERE id=? AND owner=?", (did, owner))
+
+    def setting(self, name: str) -> str:
+        with self._db() as db:
+            row = db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
+        return row["value"] if row else ""
+
+    def set_setting(self, name: str, value: str) -> None:
+        with self._db() as db:
+            db.execute("INSERT INTO settings (name, value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                       (name, value))
 
     def saw(self, name: str, detail: str = "") -> None:
         with self._db() as db:

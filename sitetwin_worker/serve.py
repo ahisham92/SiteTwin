@@ -260,6 +260,21 @@ def handle_survey(site: Site, got: dict[str, Any], workdir: Path, log=print, odm
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def fetch_keys(site: Site) -> None:
+    """The Sketchfab token and Google key, from the site, when this machine was not given them (a person's own
+    PC, set up by Sketch ProMax with nothing but its connect code). Best effort: without them the film still
+    renders, with plainer plant and no Google 3D city."""
+    if os.environ.get("SITETWIN_SKETCHFAB_TOKEN") and os.environ.get("SITETWIN_GOOGLE_KEY"):
+        return
+    try:
+        keys = site.json("GET", "/api/worker/keys")
+    except (urllib.error.URLError, ValueError):
+        return
+    for name, env in (("sketchfab", "SITETWIN_SKETCHFAB_TOKEN"), ("google", "SITETWIN_GOOGLE_KEY")):
+        if keys.get(name) and not os.environ.get(env):
+            os.environ[env] = keys[name]
+
+
 def serve(base: str, token: str | None = None, workdir: Path | None = None, every: float = 20.0,
           once: bool = False, engine: str = "gpu") -> None:
     token = token or os.environ.get("SITETWIN_WORKER_TOKEN", "")
@@ -267,6 +282,7 @@ def serve(base: str, token: str | None = None, workdir: Path | None = None, ever
         raise SystemExit("Set SITETWIN_WORKER_TOKEN to the token set on the site.")
     site = Site(base, token, ("pc-" if engine == "free" else "") + socket.gethostname())
     workdir = workdir or Path(os.environ.get("SITETWIN_WORK_DIR") or Path(tempfile.gettempdir()) / "sitetwin")
+    fetch_keys(site)
     what = "free films" if engine == "free" else "work"
     print(f"SiteTwin worker '{site.name}' asking {site.base} for {what} every {every:.0f} s")
     while True:

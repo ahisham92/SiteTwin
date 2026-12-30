@@ -211,15 +211,26 @@ def test_a_free_film_goes_to_the_persons_own_pc(app, monkeypatch):
     w = app.test_client()
     auth = {"Authorization": "Bearer t"}
     assert w.post("/api/worker/next", headers=auth).json["job"] is None          # not for the paid GPUs
-    pc = {**auth, "X-Worker-Name": "pc-AHMED"}
+    assert not c.get(f"/api/projects/{pid}").json["machine"].get("pc_connected")
+
+    # Sketch ProMax in Revit pairs with the code the Film tab copies
+    con = c.post("/pc/connect", headers={"X-Requested-With": "fetch"}).json
+    assert con["connect"].startswith("SITETWIN-CONNECT http") and con["connect"].endswith(con["code"])
+    paired = w.post("/api/pair", json={"code": con["code"], "name": "DC-PC"}).json
+    assert paired["token"].startswith("pc_")
+    assert w.post("/api/pair", json={"code": con["code"], "name": "again"}).status_code in (400, 404)   # once only
+    pc = {"Authorization": "Bearer " + paired["token"]}
+    assert w.get("/api/worker/keys", headers=pc).status_code == 200
+    assert w.post("/api/worker/keys", headers=pc, json={"google": "x"}).status_code == 403  # only the site's own token
+
     assert w.get("/api/worker/waiting?engine=free", headers=pc).json["waiting"] == 1
-    got = w.post("/api/worker/next?engine=free", headers=pc).json
+    got = w.post("/api/worker/next?engine=gpu", headers=pc).json            # a PC only ever gets free films
     jid = got["job"]["id"]
     from sitetwin_app.store import clean_film_options
     assert clean_film_options(got["job"]["options"]) == {"crews": 0.5, "start": "2027-03-01",
                                                          "title": "Berth works", "camera": 30.0}
     state = c.get(f"/api/projects/{pid}").json
-    assert state["job"]["engine"] == "free" and state["machine"]["free_awake"]
+    assert state["job"]["engine"] == "free" and state["machine"]["free_awake"] and state["machine"]["pc_name"] == "DC-PC"
     before = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
     assert before["cost"] == 0 and before["free"] and not before["measured"]
     w.post(f"/api/worker/jobs/{jid}/video", headers=pc,
@@ -227,16 +238,13 @@ def test_a_free_film_goes_to_the_persons_own_pc(app, monkeypatch):
            content_type="multipart/form-data")
     after = c.get(f"/projects/{pid}/estimate.json?quality=draft&seconds=150&engine=free").json
     assert after["measured"] and after["minutes"] > before["minutes"]
+    assert w.get("/api/worker/keys", headers={"Authorization": "Bearer pc_wrong"}).status_code == 401
 
 
-def test_the_pc_installer_carries_the_sites_address(app):
-    import io as _io
-    import zipfile
-    c = client(app)
-    r = c.get("/pc-setup.zip")
-    z = zipfile.ZipFile(_io.BytesIO(r.data))
-    names = z.namelist()
-    assert "SiteTwin Renderer/Install SiteTwin Renderer.bat" in names
-    start = z.read("SiteTwin Renderer/start.ps1").decode("utf-8-sig")
-    assert "__SITETWIN_SITE__" not in start and "http://localhost" in start
-    assert app.test_client().get("/pc-setup.zip").status_code == 401
+def test_the_site_hands_its_keys_to_connected_pcs(app, monkeypatch):
+    monkeypatch.setenv("SITETWIN_WORKER_TOKEN", "t")
+    w = app.test_client()
+    auth = {"Authorization": "Bearer t"}
+    assert w.post("/api/worker/keys", headers=auth, json={"sketchfab": "s1", "google": "g1", "x": "no"}).status_code == 200
+    assert w.get("/api/worker/keys", headers=auth).json == {"sketchfab": "s1", "google": "g1"}
+    assert w.get("/api/worker/keys").status_code == 401
