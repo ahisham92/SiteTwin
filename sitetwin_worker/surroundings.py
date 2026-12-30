@@ -465,6 +465,8 @@ def build_osm(feats: list[dict[str, Any]], ground: Surface, wet: np.ndarray, kee
             for fc in made:
                 fc[lw], fc[lr], fc[lb], fc[lt] = (*wall, 1.0), (*roofc, 1.0), base + 0.3, top
             counts["buildings"] += 1
+            if f.get("use") != "industrial" and area <= 1500:
+                counts["roof_kit"] = counts.get("roof_kit", 0) + _roof_kit(bm_for("tank"), bm_for("solar"), ring2, cx, cy, top)
         elif kind == "road":
             if f.get("raised"):
                 lift = 0.15
@@ -573,6 +575,50 @@ def _area(ring) -> float:
 def _scale(x, y, z):
     from mathutils import Matrix
     return Matrix.Diagonal((x, y, z, 1.0))
+
+
+def _roof_kit(tanks, solar, ring: list[tuple[float, float]], cx: float, cy: float, top: float) -> int:
+    """What every flat roof on this coast carries, and what makes a roof read as a roof from the
+    air: plastic water tanks and solar water heaters (dark panels tilted to the south, a white
+    tank on top), a stair head. Placed inside the roof, kept off its edges; returns the count."""
+    import bmesh
+    from mathutils import Matrix
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
+    if span_x < 7 or span_y < 7:
+        return 0
+
+    def inside(x: float, y: float) -> bool:
+        hit = False
+        for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+            if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+                hit = not hit
+        return hit
+
+    def box(bm, x, y, z, sx, sy, sz, tilt=0.0):
+        m = Matrix.Translation((x, y, z + sz / 2)) @ Matrix.Rotation(tilt, 4, "X") @ Matrix.Diagonal((sx, sy, sz, 1.0))
+        bmesh.ops.create_cube(bm, size=1.0, matrix=m)
+
+    made, k = 0, 0
+    n = 1 + int(_hash(cx, cy, 11) * min(5, (span_x * span_y) / 60))
+    while made < n and k < 30:
+        k += 1
+        x = min(xs) + 2 + _hash(cx, cy, 20 + k) * (span_x - 4)
+        y = min(ys) + 2 + _hash(cx, cy, 40 + k) * (span_y - 4)
+        if not (inside(x, y) and inside(x + 1.6, y) and inside(x, y + 1.6) and inside(x - 1.6, y) and inside(x, y - 1.6)):
+            continue
+        if _hash(x, y, 3) < 0.55:
+            # a solar water heater: two dark panels tilted south on a frame, its white tank above
+            box(solar, x, y, top, 2.0, 1.1, 0.08, tilt=0.6)
+            box(tanks, x, y + 0.7, top + 0.6, 1.6, 0.55, 0.55)
+        else:
+            # a plastic water tank (a squat box seen from up here) on a stand
+            box(tanks, x, y, top + 0.3, 1.2, 1.2, 1.1)
+        made += 1
+    if _hash(cx, cy, 13) < 0.5 and inside(cx, cy):
+        box(tanks, cx, cy, top, 2.6, 2.4, 2.4)            # the stair head
+        made += 1
+    return made
 
 
 def _translate(x, y, z):

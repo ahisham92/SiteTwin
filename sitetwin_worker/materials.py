@@ -628,6 +628,11 @@ def get(name: str):
     elif name == "greenhouse":
         # white plastic sheeting over light frames
         _noise_mix(tree, bsdf, (0.70, 0.72, 0.72), (0.82, 0.84, 0.84), scale=0.5, rough=(0.35, 0.6), bump=0.05)
+    elif name == "solar":
+        # solar water heater panels: dark blue-black glass in an aluminium frame
+        bsdf.inputs["Base Color"].default_value = (0.02, 0.03, 0.05, 1)
+        bsdf.inputs["Roughness"].default_value = 0.15
+        bsdf.inputs["Specular IOR Level"].default_value = 0.6
     elif name == "tank":
         # white-painted steel tanks
         _noise_mix(tree, bsdf, (0.72, 0.72, 0.70), (0.80, 0.80, 0.78), scale=0.4, rough=(0.4, 0.6), bump=0.02)
