@@ -56,7 +56,7 @@ def _noise_mix(tree, bsdf, c1, c2, scale=6.0, detail=8.0, rough=(0.6, 0.9), bump
 #: spilt sand. (low, high) brightness the photo texture is scaled between, over blotches this many
 #: metres across.
 MACRO = {"gravel": (0.62, 1.18, 18.0), "soil": (0.7, 1.15, 12.0), "asphalt": (0.75, 1.12, 22.0), "asphalt_road": (0.75, 1.12, 22.0),
-         "concrete": (0.85, 1.08, 15.0)}
+         "concrete": (0.68, 1.0, 20.0)}
 
 
 def _macro(tree, tc, colour, low: float, high: float, across: float):
@@ -225,6 +225,200 @@ def _facade_real(tree, bsdf) -> None:
     ln.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
 
+def _sea(tree, bsdf) -> None:
+    """The open sea as a drone sees it: never one flat blue. Long wind swell, choppy wavelets on
+    it and a fine ripple (three bumps in metres, so they hold from the near water to the far),
+    broad darker and lighter patches where wind and depth change it, and the sky mirrored in it
+    as real water mirrors it (full Fresnel reflection: darker at our feet, pale toward the
+    horizon), with the sun broken into glitter by the waves rather than one blinding spot.
+    It stays a little clear near the surface, so piles are seen going down into it."""
+    n, ln = tree.nodes, tree.links
+    tc = n.new("ShaderNodeTexCoord")
+    # where the wind blows: the swell and its streaks run one way
+    wind = n.new("ShaderNodeMapping")
+    wind.inputs["Rotation"].default_value = (0.0, 0.0, 0.6)
+    ln.new(tc.outputs["Object"], wind.inputs["Vector"])
+    swell = n.new("ShaderNodeTexWave")
+    swell.wave_type = "BANDS"
+    swell.bands_direction = "X"
+    swell.inputs["Scale"].default_value = 1.0 / 45.0
+    swell.inputs["Distortion"].default_value = 6.0
+    swell.inputs["Detail"].default_value = 4.0
+    swell.inputs["Detail Scale"].default_value = 1.5
+    ln.new(wind.outputs["Vector"], swell.inputs["Vector"])
+    chop = n.new("ShaderNodeTexNoise")
+    chop.inputs["Scale"].default_value = 1.0 / 6.0
+    chop.inputs["Detail"].default_value = 8.0
+    chop.inputs["Roughness"].default_value = 0.6
+    ln.new(wind.outputs["Vector"], chop.inputs["Vector"])
+    ripple = n.new("ShaderNodeTexNoise")
+    ripple.inputs["Scale"].default_value = 0.9
+    ripple.inputs["Detail"].default_value = 4.0
+    ln.new(tc.outputs["Object"], ripple.inputs["Vector"])
+    normal = None
+    for tex, out, strength, dist in ((swell, "Fac", 0.22, 0.6), (chop, "Fac", 0.22, 0.25), (ripple, "Fac", 0.1, 0.05)):
+        b = n.new("ShaderNodeBump")
+        b.inputs["Strength"].default_value = strength
+        b.inputs["Distance"].default_value = dist
+        ln.new(tex.outputs[out], b.inputs["Height"])
+        if normal is not None:
+            ln.new(normal, b.inputs["Normal"])
+        normal = b.outputs["Normal"]
+    ln.new(normal, bsdf.inputs["Normal"])
+    # the water's own colour: deep Mediterranean blue in broad patches, lighter where the
+    # wind roughens it, a few hundred metres across
+    patch = n.new("ShaderNodeTexNoise")
+    patch.inputs["Scale"].default_value = 1.0 / 260.0
+    patch.inputs["Detail"].default_value = 5.0
+    ln.new(tc.outputs["Object"], patch.inputs["Vector"])
+    streak = n.new("ShaderNodeMapping")
+    streak.inputs["Scale"].default_value = (1.0, 0.18, 1.0)
+    ln.new(wind.outputs["Vector"], streak.inputs["Vector"])
+    lines = n.new("ShaderNodeTexNoise")
+    lines.inputs["Scale"].default_value = 1.0 / 30.0
+    lines.inputs["Detail"].default_value = 3.0
+    ln.new(streak.outputs["Vector"], lines.inputs["Vector"])
+    both = n.new("ShaderNodeMix")
+    both.data_type = "FLOAT"
+    both.inputs["Factor"].default_value = 0.3
+    ln.new(patch.outputs["Fac"], both.inputs["A"])
+    ln.new(lines.outputs["Fac"], both.inputs["B"])
+    ramp = n.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.3
+    ramp.color_ramp.elements[0].color = (0.006, 0.030, 0.052, 1)
+    ramp.color_ramp.elements[1].position = 0.72
+    ramp.color_ramp.elements[1].color = (0.016, 0.068, 0.098, 1)
+    ln.new(both.outputs["Result"], ramp.inputs["Fac"])
+    ln.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    # rougher where the wind roughens it: glitter, not a mirror
+    rough = n.new("ShaderNodeMapRange")
+    rough.inputs["To Min"].default_value = 0.07
+    rough.inputs["To Max"].default_value = 0.17
+    ln.new(both.outputs["Result"], rough.inputs["Value"])
+    ln.new(rough.outputs["Result"], bsdf.inputs["Roughness"])
+    bsdf.inputs["IOR"].default_value = 1.333
+    bsdf.inputs["Specular IOR Level"].default_value = 0.5
+    out = next(nd for nd in n if nd.type == "OUTPUT_MATERIAL")
+    clear = n.new("ShaderNodeBsdfTransparent")
+    clear.inputs["Color"].default_value = (0.35, 0.62, 0.66, 1)
+    mix = n.new("ShaderNodeMixShader")
+    mix.inputs["Fac"].default_value = 0.2
+    ln.new(bsdf.outputs["BSDF"], mix.inputs[1])
+    ln.new(clear.outputs["BSDF"], mix.inputs[2])
+    ln.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+
+JOINTED = ("concrete", "concrete_old", "concrete_fresh")
+
+
+def _joints(tree, bsdf, bay: float = 6.0) -> None:
+    """A cast deck or slab seen from above is never one even sheet: it is laid in bays with sawn
+    joints, the joints hold dirt, and some bays are a shade lighter or darker than the next.
+    Only on faces looking up (walls and piles are left as they are), in world metres."""
+    n, ln = tree.nodes, tree.links
+    sock = bsdf.inputs["Base Color"]
+    if not sock.links:
+        return
+    colour = sock.links[0].from_socket
+    geo = n.new("ShaderNodeNewGeometry")
+    br = n.new("ShaderNodeTexBrick")
+    br.offset = 0.0
+    br.squash = 1.0
+    br.inputs["Scale"].default_value = 1.0
+    br.inputs["Brick Width"].default_value = bay
+    br.inputs["Row Height"].default_value = bay
+    br.inputs["Mortar Size"].default_value = 0.035
+    br.inputs["Mortar Smooth"].default_value = 0.4
+    br.inputs["Bias"].default_value = 0.0
+    br.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1)
+    br.inputs["Color2"].default_value = (0.9, 0.9, 0.88, 1)
+    br.inputs["Mortar"].default_value = (0.55, 0.54, 0.52, 1)
+    ln.new(geo.outputs["Position"], br.inputs["Vector"])
+    sep = n.new("ShaderNodeSeparateXYZ")
+    ln.new(geo.outputs["Normal"], sep.inputs["Vector"])
+    up = n.new("ShaderNodeMapRange")
+    up.inputs["From Min"].default_value = 0.6
+    up.inputs["From Max"].default_value = 0.9
+    ln.new(sep.outputs["Z"], up.inputs["Value"])
+    mul = n.new("ShaderNodeMix")
+    mul.data_type = "RGBA"
+    mul.blend_type = "MULTIPLY"
+    ln.new(up.outputs["Result"], mul.inputs["Factor"])
+    ln.new(colour, mul.inputs["A"])
+    ln.new(br.outputs["Color"], mul.inputs["B"])
+    ln.new(mul.outputs["Result"], sock)
+
+
+def _boulders(tree, bsdf, size: float = 2.2) -> None:
+    """Armour stone as it is: separate boulders about ``size`` metres across, each its own shade,
+    rounded on top with dark gaps between them (a Voronoi cell per stone, as a bump and a tint),
+    in world metres so the stones run on across blocks."""
+    n, ln = tree.nodes, tree.links
+    sock = bsdf.inputs["Base Color"]
+    if not sock.links:
+        return
+    colour = sock.links[0].from_socket
+    geo = n.new("ShaderNodeNewGeometry")
+    # stones are not polygons: warp the cells with a little noise
+    warp = n.new("ShaderNodeTexNoise")
+    warp.inputs["Scale"].default_value = 0.9
+    warp.inputs["Detail"].default_value = 3.0
+    ln.new(geo.outputs["Position"], warp.inputs["Vector"])
+    pos = n.new("ShaderNodeVectorMath")
+    pos.operation = "MULTIPLY_ADD"
+    pos.inputs[1].default_value = (0.7, 0.7, 0.7)
+    ln.new(warp.outputs["Color"], pos.inputs[0])
+    ln.new(geo.outputs["Position"], pos.inputs[2])
+    cell = n.new("ShaderNodeTexVoronoi")
+    cell.feature = "F1"
+    cell.inputs["Scale"].default_value = 1.0 / size
+    cell.inputs["Randomness"].default_value = 0.9
+    ln.new(pos.outputs["Vector"], cell.inputs["Vector"])
+    edge = n.new("ShaderNodeTexVoronoi")
+    edge.feature = "DISTANCE_TO_EDGE"
+    edge.inputs["Scale"].default_value = 1.0 / size
+    edge.inputs["Randomness"].default_value = 0.9
+    ln.new(pos.outputs["Vector"], edge.inputs["Vector"])
+    # each stone a shade of its own
+    shade = n.new("ShaderNodeMapRange")
+    shade.inputs["To Min"].default_value = 0.72
+    shade.inputs["To Max"].default_value = 1.18
+    ln.new(cell.outputs["Color"], shade.inputs["Value"])
+    gap = n.new("ShaderNodeMapRange")               # dark in the gaps between stones
+    gap.inputs["From Min"].default_value = 0.0
+    gap.inputs["From Max"].default_value = 0.07
+    gap.inputs["To Min"].default_value = 0.5
+    gap.inputs["To Max"].default_value = 1.0
+    ln.new(edge.outputs["Distance"], gap.inputs["Value"])
+    both = n.new("ShaderNodeMath")
+    both.operation = "MULTIPLY"
+    ln.new(shade.outputs["Result"], both.inputs[0])
+    ln.new(gap.outputs["Result"], both.inputs[1])
+    tint = n.new("ShaderNodeMix")
+    tint.data_type = "RGBA"
+    tint.blend_type = "MULTIPLY"
+    tint.inputs["Factor"].default_value = 1.0
+    comb = n.new("ShaderNodeCombineColor")
+    for k in ("Red", "Green", "Blue"):
+        ln.new(both.outputs["Value"], comb.inputs[k])
+    ln.new(colour, tint.inputs["A"])
+    ln.new(comb.outputs["Color"], tint.inputs["B"])
+    ln.new(tint.outputs["Result"], sock)
+    # rounded stones: the distance to the edge as height
+    hump = n.new("ShaderNodeMath")
+    hump.operation = "POWER"
+    hump.inputs[1].default_value = 0.5
+    ln.new(edge.outputs["Distance"], hump.inputs[0])
+    b = n.new("ShaderNodeBump")
+    b.inputs["Strength"].default_value = 0.9
+    b.inputs["Distance"].default_value = 0.6
+    ln.new(hump.outputs["Value"], b.inputs["Height"])
+    ns = bsdf.inputs["Normal"]
+    if ns.links:
+        ln.new(ns.links[0].from_socket, b.inputs["Normal"])
+    ln.new(b.outputs["Normal"], ns)
+
+
 def land_cover(img, r: float):
     """Open ground from a cover mask (``img``: red = trees and green fields, green = paving,
     mapped over the square of half-size ``r``): soil, olive green and worn grey, each with its
@@ -312,6 +506,10 @@ def get(name: str):
     if role in TEXTURES:
         try:
             m = _textured(name, TEXTURES[role], TEXTURE_SIZE.get(name, 3.0), tint)
+            if name in JOINTED:
+                _joints(m.node_tree, m.node_tree.nodes.get("Principled BSDF"))
+            if SEA_Z is not None and name in WATERLINE:
+                _waterline(m.node_tree, m.node_tree.nodes.get("Principled BSDF"), SEA_Z)
             _cache[name] = m
             return m
         except Exception:                                 # noqa: BLE001 - procedural below
@@ -391,30 +589,7 @@ def get(name: str):
         tree.links.new(wave.outputs["Fac"], b.inputs["Height"])
         tree.links.new(b.outputs["Normal"], bsdf.inputs["Normal"])
     elif name == "sea_clear":
-        # the open sea seen from above: deep blue with a soft sheen, clear enough near the
-        # surface to show piles going down into it
-        # rough enough that the sun is a soft sheen on it, not a blinding spot
-        bsdf.inputs["Base Color"].default_value = (0.012, 0.05, 0.085, 1)
-        bsdf.inputs["Roughness"].default_value = 0.32
-        bsdf.inputs["Specular IOR Level"].default_value = 0.12
-        n = tree.nodes
-        tc = n.new("ShaderNodeTexCoord")
-        wave = n.new("ShaderNodeTexNoise")
-        wave.inputs["Scale"].default_value = 0.5
-        wave.inputs["Detail"].default_value = 8
-        tree.links.new(tc.outputs["Object"], wave.inputs["Vector"])
-        bmp = n.new("ShaderNodeBump")
-        bmp.inputs["Strength"].default_value = 0.12
-        tree.links.new(wave.outputs["Fac"], bmp.inputs["Height"])
-        tree.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
-        out = next(nd for nd in n if nd.type == "OUTPUT_MATERIAL")
-        clear = n.new("ShaderNodeBsdfTransparent")
-        clear.inputs["Color"].default_value = (0.35, 0.62, 0.66, 1)
-        mix = n.new("ShaderNodeMixShader")
-        mix.inputs["Fac"].default_value = 0.3
-        tree.links.new(bsdf.outputs["BSDF"], mix.inputs[1])
-        tree.links.new(clear.outputs["BSDF"], mix.inputs[2])
-        tree.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+        _sea(tree, bsdf)
     elif name == "sea_bed":
         _noise_mix(tree, bsdf, (0.03, 0.05, 0.05), (0.06, 0.08, 0.07), scale=0.2, rough=(0.9, 1.0), bump=0.0)
     elif name == "facade_real":
@@ -432,6 +607,7 @@ def get(name: str):
                 "armour_top": (0.270, 0.251, 0.205)}[name]
         _noise_mix(tree, bsdf, tuple(c * 0.85 for c in base), tuple(min(1.0, c * 1.15) for c in base),
                    scale=1.6, detail=4, rough=(0.85, 1.0), bump=0.35)
+        _boulders(tree, bsdf)
     elif name == "armour":
         # limestone armour stone: pale grey-beige, each face a little different, rough
         _noise_mix(tree, bsdf, (0.24, 0.22, 0.19), (0.50, 0.47, 0.41), scale=0.9, detail=6, rough=(0.8, 1.0), bump=0.6)
@@ -452,6 +628,11 @@ def get(name: str):
     elif name == "greenhouse":
         # white plastic sheeting over light frames
         _noise_mix(tree, bsdf, (0.70, 0.72, 0.72), (0.82, 0.84, 0.84), scale=0.5, rough=(0.35, 0.6), bump=0.05)
+    elif name == "solar":
+        # solar water heater panels: dark blue-black glass in an aluminium frame
+        bsdf.inputs["Base Color"].default_value = (0.02, 0.03, 0.05, 1)
+        bsdf.inputs["Roughness"].default_value = 0.15
+        bsdf.inputs["Specular IOR Level"].default_value = 0.6
     elif name == "tank":
         # white-painted steel tanks
         _noise_mix(tree, bsdf, (0.72, 0.72, 0.70), (0.80, 0.80, 0.78), scale=0.4, rough=(0.4, 0.6), bump=0.02)
@@ -514,6 +695,10 @@ def get(name: str):
         # open ground seen low from far off: no sky sheen (at a glancing view even rough
         # ground mirrors the pale sky and the land turns a washed-out blue-white)
         bsdf.inputs["Specular IOR Level"].default_value = 0.08
+    if name in JOINTED:
+        _joints(tree, bsdf)
+    if SEA_Z is not None and name in WATERLINE:
+        _waterline(tree, bsdf, SEA_Z)
     _cache[name] = m
     return m
 
@@ -550,4 +735,89 @@ def for_element(kind: str):
 
 
 def reset() -> None:
+    global SEA_Z
     _cache.clear()
+    SEA_Z = None
+
+
+#: The sea's level in the scene (set by a marine build): stone, piles and walls standing in it get
+#: a waterline: dark wet stone a little above it, a broken white wash right at it.
+SEA_Z: float | None = None
+WATERLINE = ("armour", "armour_a", "armour_b", "armour_top", "rock", "concrete_old", "concrete_fresh", "concrete")
+
+
+def _waterline(tree, bsdf, sea: float) -> None:
+    """Where water meets stone or concrete it is never a clean cut: the stone is darker and glossy
+    with wet up to about half a metre, and the swell breaks into a broken white wash along it."""
+    n, ln = tree.nodes, tree.links
+    sock = bsdf.inputs["Base Color"]
+    if not sock.links:
+        return
+    colour = sock.links[0].from_socket
+    geo = n.new("ShaderNodeNewGeometry")
+    sep = n.new("ShaderNodeSeparateXYZ")
+    ln.new(geo.outputs["Position"], sep.inputs["Vector"])
+    # ragged edges: the line rises and falls with the waves along it
+    rag = n.new("ShaderNodeTexNoise")
+    rag.inputs["Scale"].default_value = 0.45
+    rag.inputs["Detail"].default_value = 6.0
+    ln.new(geo.outputs["Position"], rag.inputs["Vector"])
+    lift = n.new("ShaderNodeMath")
+    lift.operation = "MULTIPLY_ADD"
+    lift.inputs[1].default_value = 0.6
+    lift.inputs[2].default_value = -0.3
+    ln.new(rag.outputs["Fac"], lift.inputs[0])
+    h = n.new("ShaderNodeMath")
+    h.operation = "SUBTRACT"
+    ln.new(sep.outputs["Z"], h.inputs[0])
+    ln.new(lift.outputs["Value"], h.inputs[1])
+    off = n.new("ShaderNodeMath")
+    off.operation = "SUBTRACT"
+    off.inputs[1].default_value = sea
+    ln.new(h.outputs["Value"], off.inputs[0])
+    wet = n.new("ShaderNodeMapRange")              # 1 at and below the water, 0 by 0.7 m above it
+    wet.inputs["From Min"].default_value = 0.7
+    wet.inputs["From Max"].default_value = 0.05
+    ln.new(off.outputs["Value"], wet.inputs["Value"])
+    dark = n.new("ShaderNodeMix")
+    dark.data_type = "RGBA"
+    dark.blend_type = "MULTIPLY"
+    dark.inputs["B"].default_value = (0.45, 0.47, 0.46, 1)
+    ln.new(wet.outputs["Result"], dark.inputs["Factor"])
+    ln.new(colour, dark.inputs["A"])
+    # the wash: a thin broken band at the water's edge
+    band = n.new("ShaderNodeMath")
+    band.operation = "ABSOLUTE"
+    ln.new(off.outputs["Value"], band.inputs[0])
+    near = n.new("ShaderNodeMapRange")
+    near.inputs["From Min"].default_value = 0.28
+    near.inputs["From Max"].default_value = 0.0
+    ln.new(band.outputs["Value"], near.inputs["Value"])
+    bits = n.new("ShaderNodeTexNoise")
+    bits.inputs["Scale"].default_value = 2.2
+    bits.inputs["Detail"].default_value = 8.0
+    ln.new(geo.outputs["Position"], bits.inputs["Vector"])
+    broken = n.new("ShaderNodeMapRange")
+    broken.inputs["From Min"].default_value = 0.45
+    broken.inputs["From Max"].default_value = 0.62
+    ln.new(bits.outputs["Fac"], broken.inputs["Value"])
+    foam = n.new("ShaderNodeMath")
+    foam.operation = "MULTIPLY"
+    ln.new(near.outputs["Result"], foam.inputs[0])
+    ln.new(broken.outputs["Result"], foam.inputs[1])
+    white = n.new("ShaderNodeMix")
+    white.data_type = "RGBA"
+    white.inputs["B"].default_value = (0.78, 0.80, 0.80, 1)
+    ln.new(foam.outputs["Value"], white.inputs["Factor"])
+    ln.new(dark.outputs["Result"], white.inputs["A"])
+    ln.new(white.outputs["Result"], sock)
+    # wet is glossy
+    rs = bsdf.inputs["Roughness"]
+    if rs.links:
+        rough = rs.links[0].from_socket
+        gloss = n.new("ShaderNodeMix")
+        gloss.data_type = "FLOAT"
+        gloss.inputs["B"].default_value = 0.35
+        ln.new(wet.outputs["Result"], gloss.inputs["Factor"])
+        ln.new(rough, gloss.inputs["A"])
+        ln.new(gloss.outputs["Result"], rs)

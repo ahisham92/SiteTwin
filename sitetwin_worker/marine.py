@@ -621,6 +621,7 @@ def build(elements: list[Element], tl: Timeline, env_folder: Path, manifest: dic
     import bpy
     bpy.ops.wm.read_factory_settings(use_empty=True)
     M.reset()
+    M.SEA_Z = sea - 0.12                                  # the water's surface (build_water): waterlines on stone and piles
     E._library.clear()
     rng = random.Random(7)
 
